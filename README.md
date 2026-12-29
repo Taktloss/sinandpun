@@ -1,8 +1,8 @@
 **[Visit the Sin & Punishment: Star Successor game page](https://meathax.github.io/sin-and-punishment.html)**
 
-# Sin & Punishment: Star Successor Recompiled
+# Sin & Punishment Remaster
 
-[![Sin & Punishment: Star Successor Recompiled - gameplay video](https://img.youtube.com/vi/0c1QI-5j9Xk/maxresdefault.jpg)](https://youtu.be/0c1QI-5j9Xk)
+[![Sin & Punishment Remaster - gameplay video](https://img.youtube.com/vi/0c1QI-5j9Xk/maxresdefault.jpg)](https://youtu.be/0c1QI-5j9Xk)
 
 > Visit [my Patreon](https://www.patreon.com/cw/Meathax) for development updates and previews of what's coming next! Your support keeps these ports coming!
 
@@ -168,8 +168,8 @@ Project source is licensed under the [GNU General Public License, version 3](LIC
 
 ## My other PC Recompilation projects
 
-- **Smash T.V. Enhanced PC Recompilation** — https://github.com/meathax/smashport
-- **Sin & Punishment: Star Successor PC Recompiled** — https://github.com/meathax/sinandpun
+- **Smash T.V. Remaster** — https://github.com/meathax/smashport
+- **Sin & Punishment Remaster** — https://github.com/meathax/sinandpun
 - **In the Hunt Enhanced PC Recompilation** — https://github.com/meathax/inthehunt
-- **Gauntlet: Dark Legacy - Enhanced, Native PC Recompilation** — https://github.com/meathax/gauntletdarkleg
+- **Gauntlet: Dark Legacy Remaster** — https://github.com/meathax/gauntletdarkleg
 
