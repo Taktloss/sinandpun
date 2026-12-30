@@ -26,6 +26,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace AimSettings {
 
@@ -449,19 +450,9 @@ inline bool Save() {
     const Settings s = Get();
     const DualAnalog::Config& c = s.aim;
     const MouseConfig& m = s.mouse;
-    const auto path = RuntimeConfigFile::ResolveConfigPath();
-    std::ostringstream existing;
-    if (std::ifstream input(path, std::ios::binary); input) {
-        existing << input.rdbuf();
-    }
-    std::string text = existing.str();
-    bool ok = true;
+    std::vector<RuntimeConfigFile::SettingUpdate> updates;
     auto put = [&](const char* section, std::string_view key, const std::string& value) {
-        if (const auto updated = RuntimeConfigFile::UpdateSettingText(text, section, key, value)) {
-            text = *updated;
-        } else {
-            ok = false;
-        }
+        updates.push_back({section, std::string(key), value});
     };
     using detail::Float;
     auto str = [](const char* v) { return RuntimeConfigFile::FormatString(v); };
@@ -498,21 +489,7 @@ inline bool Save() {
         put("input.keyboard_mouse", kActions[i].key,
             RuntimeConfigFile::FormatString(InputMap::FormatList(s.bindings.kbm[i])));
     }
-    if (!ok) {
-        std::cerr << "[runtime-config] Not updating invalid " << RuntimeConfigFile::PathToUtf8(path) << std::endl;
-        return false;
-    }
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-    std::ofstream output(path, std::ios::trunc);
-    if (!output) {
-        std::cerr << "[runtime-config] Unable to write " << RuntimeConfigFile::PathToUtf8(path) << std::endl;
-        return false;
-    }
-    output << text;
-    return static_cast<bool>(output);
+    return RuntimeConfigFile::WriteSettings(updates);
 }
 
 // One-time, backed-up upgrade. Customized profiles remain intact; untouched

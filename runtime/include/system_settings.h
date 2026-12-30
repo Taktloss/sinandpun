@@ -120,6 +120,7 @@ inline void Set(Values values) {
 }
 
 inline bool Save() {
+    const RuntimeConfigFile::SettingsBatch batch;
     const Values v = Get();
     bool ok = true;
     ok &= RuntimeConfigFile::WriteSetting("system", "config_version", std::to_string(kConfigVersion));

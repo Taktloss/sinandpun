@@ -419,6 +419,7 @@ void ApplyUpscaler() {
 }
 
 void PersistUpscaler() {
+    const RuntimeConfigFile::SettingsBatch batch;
     RuntimeConfigFile::SetUpscaler(kUpscalerConfigNames[static_cast<size_t>(g_upscaler)]);
     RuntimeConfigFile::SetFsrQuality(RuntimeConfigFile::kFsrQualities[static_cast<size_t>(g_fsrQuality)].name);
     RuntimeConfigFile::SetFsrSharpness(static_cast<uint32_t>(std::lround(g_fsrSharpness)));
@@ -624,6 +625,7 @@ void ApplyDisplay(const DisplayState& next, bool capChanged = false) {
 }
 
 void PersistDisplay(const DisplayState& s) {
+    const RuntimeConfigFile::SettingsBatch batch;
     RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(s.mode)]));
     RuntimeConfigFile::SetResolutionMultiplier(s.resolution);
     const FrameRateItem& rate = kFrameRates[static_cast<size_t>(s.interpolation)];
@@ -693,6 +695,7 @@ void ApplyGraphicsLive(GraphicsState next) {
 }
 
 void PersistGraphics(const GraphicsState& state) {
+    const RuntimeConfigFile::SettingsBatch batch;
     PersistDisplay(state.display);
     RuntimeConfigFile::SetVrr(kVrrConfigNames[static_cast<size_t>(state.vrrMode)]);
     RuntimeConfigFile::SetVrrMarginFps(static_cast<uint32_t>(std::lround(state.vrrMargin)));
@@ -761,9 +764,7 @@ void PersistGraphics(const GraphicsState& state) {
     userConfig.postFxCurvature = state.postFxCurvature;
     userConfig.postFxVignette = state.postFxVignette;
     {
-        static constexpr const char* kPostFxNames[] = {"off", "crt", "cinematic", "both"};
-        const int mode = std::clamp(state.postFxMode, 0, 3);
-        RuntimeConfigFile::WriteSetting("video", "post_fx", kPostFxNames[mode]);
+        RuntimeConfigFile::SetPostFxMode(static_cast<uint32_t>(std::clamp(state.postFxMode, 0, 3)));
         RuntimeConfigFile::WriteSetting("video", "post_fx_intensity",
                                         std::to_string(static_cast<uint32_t>(std::lround(state.postFxIntensity))));
         RuntimeConfigFile::WriteSetting("video", "post_fx_curvature", state.postFxCurvature ? "true" : "false");
@@ -1197,7 +1198,7 @@ void ResetEnhancementsPage() {
     userConfig.postFxIntensity = 65.0f;
     userConfig.postFxCurvature = false;
     userConfig.postFxVignette = false;
-    RuntimeConfigFile::WriteSetting("video", "post_fx", "off");
+    RuntimeConfigFile::SetPostFxMode(0);
     RuntimeConfigFile::WriteSetting("video", "post_fx_intensity", "65");
     RuntimeConfigFile::WriteSetting("video", "post_fx_curvature", "false");
     RuntimeConfigFile::WriteSetting("video", "post_fx_vignette", "false");
@@ -1254,6 +1255,7 @@ void ResetSystemPage() {
 }
 
 void ResetCurrentPage() {
+    const RuntimeConfigFile::SettingsBatch batch;
     switch (g_tab) {
     case kTabCoop: ResetCoopPage(); break;
     case kTabDisplay: ResetDisplayPage(); break;
@@ -1271,6 +1273,7 @@ void ResetCurrentPage() {
 }
 
 void ResetEverything() {
+    const RuntimeConfigFile::SettingsBatch batch;
     ResetCoopPage();
     ResetDisplayPage();
     ResetGraphicsPage();

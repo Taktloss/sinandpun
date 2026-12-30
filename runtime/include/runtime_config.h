@@ -1107,47 +1107,60 @@ inline const std::optional<std::string>& ControllerButton(size_t index) {
     return index < Get().controllerButtons.size() ? Get().controllerButtons[index] : empty;
 }
 
-// Sets section.key (section may be a dotted table path) to a TOML literal, keeping the rest of the
-// document's keys, order and comments. Returns nullopt when the document or value does not parse.
-inline std::optional<std::string> UpdateSettingText(const std::string& text, std::string_view section,
-                                                    std::string_view key, std::string_view value) {
+struct SettingUpdate {
+    std::string section;  // may be a dotted table path
+    std::string key;
+    std::string value;    // TOML literal
+};
+
+// Applies the updates in order, keeping the rest of the document's keys, order and comments. The document is parsed
+// and formatted once, however many settings change. Returns nullopt when the document or any value does not parse.
+inline std::optional<std::string> UpdateSettingsText(const std::string& text,
+                                                     const std::vector<SettingUpdate>& updates) {
     try {
         auto root = toml::parse_str<toml::ordered_type_config>(text);
-        auto literal = toml::parse_str<toml::ordered_type_config>("v = " + std::string(value));
-        auto* table = &root;
-        std::istringstream path{std::string(section)};
-        for (std::string part; std::getline(path, part, '.');) {
-            auto& parent = table->as_table();
-            if (!parent.contains(part)) {
-                parent[part] = toml::ordered_value(toml::ordered_table{});
+        for (const SettingUpdate& update : updates) {
+            auto literal = toml::parse_str<toml::ordered_type_config>("v = " + update.value);
+            auto* table = &root;
+            std::istringstream path{update.section};
+            for (std::string part; std::getline(path, part, '.');) {
+                auto& parent = table->as_table();
+                if (!parent.contains(part)) {
+                    parent[part] = toml::ordered_value(toml::ordered_table{});
+                }
+                table = &parent.at(part);
+                if (!table->is_table()) {
+                    return std::nullopt;
+                }
             }
-            table = &parent.at(part);
-            if (!table->is_table()) {
-                return std::nullopt;
+            if (table->as_table_fmt().fmt == toml::table_format::implicit) {
+                table->as_table_fmt().fmt = toml::table_format::multiline;
             }
+            auto& slot = table->as_table()[update.key];
+            auto& updated = literal.as_table().at("v");
+            updated.comments() = slot.comments();
+            slot = std::move(updated);
         }
-        if (table->as_table_fmt().fmt == toml::table_format::implicit) {
-            table->as_table_fmt().fmt = toml::table_format::multiline;
-        }
-        auto& slot = table->as_table()[std::string(key)];
-        auto& updated = literal.as_table().at("v");
-        updated.comments() = slot.comments();
-        slot = std::move(updated);
         return toml::format(root);
     } catch (const std::exception&) {
         return std::nullopt;
     }
 }
 
-// Update one TOML value without discarding unrelated settings or user-specific paths. This is
+inline std::optional<std::string> UpdateSettingText(const std::string& text, std::string_view section,
+                                                    std::string_view key, std::string_view value) {
+    return UpdateSettingsText(text, {{std::string(section), std::string(key), std::string(value)}});
+}
+
+// Update TOML values without discarding unrelated settings or user-specific paths. This is
 // used by the in-game F10 settings bar. An unparseable file is left untouched.
-inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
+inline bool WriteSettings(const std::vector<SettingUpdate>& updates) {
     const auto path = ResolveConfigPath();
     std::ostringstream existing;
     if (std::ifstream input(path, std::ios::binary); input) {
         existing << input.rdbuf();
     }
-    const auto updated = UpdateSettingText(existing.str(), section, key, value);
+    const auto updated = UpdateSettingsText(existing.str(), updates);
     if (!updated) {
         std::cerr << "[runtime-config] Not updating invalid " << PathToUtf8(path) << std::endl;
         return false;
@@ -1164,6 +1177,52 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     }
     output << *updated;
     return static_cast<bool>(output);
+}
+
+// While a SettingsBatch is alive, this thread's WriteSetting calls are collected and written together when the
+// outermost batch ends. Rewriting the file takes about a millisecond, so saving a whole menu page one setting at a
+// time stalled the game for several frames.
+class SettingsBatch {
+public:
+    SettingsBatch() { ++State().depth; }
+    ~SettingsBatch() {
+        Pending& state = State();
+        if (--state.depth != 0 || state.updates.empty()) {
+            return;
+        }
+        const std::vector<SettingUpdate> updates = std::move(state.updates);
+        state.updates.clear();
+        if (!WriteSettings(updates)) {
+            // One setting that does not fit the file must not discard the others.
+            for (const SettingUpdate& update : updates) {
+                WriteSettings({update});
+            }
+        }
+    }
+    SettingsBatch(const SettingsBatch&) = delete;
+    SettingsBatch& operator=(const SettingsBatch&) = delete;
+
+    static bool Active() { return State().depth != 0; }
+    static void Add(SettingUpdate update) { State().updates.push_back(std::move(update)); }
+
+private:
+    struct Pending {
+        int depth = 0;
+        std::vector<SettingUpdate> updates;
+    };
+    static Pending& State() {
+        thread_local Pending state;
+        return state;
+    }
+};
+
+inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
+    SettingUpdate update{std::string(section), std::string(key), std::string(value)};
+    if (SettingsBatch::Active()) {
+        SettingsBatch::Add(std::move(update));
+        return true;
+    }
+    return WriteSettings({std::move(update)});
 }
 
 inline std::string FormatString(std::string_view value) {
@@ -1773,6 +1832,14 @@ inline bool HdWorld() { return Get().hdWorld.value_or(true); }
 inline bool SceneGlow() { return Get().sceneGlow.value_or(true); }
 inline bool EnhancedBloom() { return Get().enhancedBloom.value_or(true); }
 inline uint32_t PostFxMode() { return Get().postFxMode.value_or(0); }
+
+inline constexpr std::array<std::string_view, 4> kPostFxNames = {"off", "crt", "cinematic", "both"};
+
+inline bool SetPostFxMode(uint32_t mode) {
+    mode = std::min<uint32_t>(mode, 3);
+    Mutable().postFxMode = mode;
+    return WriteSetting("video", "post_fx", FormatString(kPostFxNames[mode]));
+}
 inline float PostFxIntensity() { return Get().postFxIntensity.value_or(65.f); }
 inline bool PostFxCurvature() { return Get().postFxCurvature.value_or(false); }
 inline bool PostFxVignette() { return Get().postFxVignette.value_or(false); }
