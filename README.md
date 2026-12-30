@@ -156,7 +156,7 @@ dotnet $t emit-build-shards --project projects/r2ve01/recomp.yml
 powershell -File tools\clean_build.ps1 -Keep
 ```
 
-On Linux, `tools/build_linux.sh <disc image>` runs all of these steps. See [Linux](docs/LINUX.md).
+On Linux, `tools/build_linux.sh <disc image>` runs all of these steps. Players can use the AppImage, which brings its own compiler and makes the game from their disc. See [Linux](docs/LINUX.md).
 
 For stage-module generation, validation, and packaging, see [Build status](https://github.com/meathax/sinandpun/blob/b67b4cd944c43d2ffefa3d73cbbf686a36e4d1a9/docs/STATUS.md) and the [RecompLauncher audit](https://github.com/meathax/sinandpun/blob/b67b4cd944c43d2ffefa3d73cbbf686a36e4d1a9/docs/RECOMPLAUNCHER-AUDIT.md). Generated translations and local game data stay out of Git.
 

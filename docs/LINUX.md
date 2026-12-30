@@ -3,6 +3,16 @@
 Native 64-bit build with Vulkan. No Wine, no emulator. The US disc (`R2VE01`) and the European disc (`R2VP01`) each get
 their own build; a build accepts only its own disc.
 
+## Package for players
+
+`SinAndPunishment-x86_64.AppImage` (release page) needs nothing else installed. It holds no game data and no translated game code; it
+brings the compiler, the headers and the finished parts of the runtime. On the first start its window asks for the disc, then
+translates and compiles the game on the player's computer (5.5 minutes on a Ryzen 7 7800X3D). Both releases can be installed side by
+side. The guide is [README-package.txt](../tools/linux_package/README-package.txt); it also explains how to add FSR 4.
+
+`tools/linux_package/build.sh` makes the AppImage; the top of the script lists what it needs. `check_package.py` runs as part of
+it and compares every file with both discs and the translated code.
+
 ## Build
 
 You need your own disc image and these packages:
@@ -51,7 +61,9 @@ with Vulkan 1.2, shared memory and sync file support. Otherwise, or without `lib
 - FSR 4 is optional: build with `FSR4=1`. `tools/fetch_fsr4_linux.sh` then stages
   [fsr4up-vk](https://github.com/auz466/fsr4up-vk) (MIT) and AMD's `amd_fidelityfx_upscaler_vk.dll` (36 MB) in
   `third_party/amd/fsr4`. The build takes the shaders and the network out of the DLL; the DLL itself never runs. The result,
-  `libsin_fsr4.so`, contains AMD's data: pass it on only with `THIRD_PARTY_NOTICES.md` of fsr4up-vk.
+  `libsin_fsr4.so`, contains AMD's data and is not in the package. Its player makes it from an own copy of the
+  [DLL](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_vk.dll)
+  ("Add AMD FSR 4" in the start window). Pass the library itself on only with `THIRD_PARTY_NOTICES.md` of fsr4up-vk.
 - With `libsin_fsr4.so` beside the game, FSR 4 runs where the GPU supports it, otherwise FSR 3.1. "FSR version" in the menu or
   `fsr_version = 3` keeps FSR 3.1.
 - `aurora-main/lib/webgpu/fsr_vulkan.cpp` takes the place of `dlss.cpp` and works the same way: jitter, depth and motion
@@ -61,6 +73,14 @@ with Vulkan 1.2, shared memory and sync file support. Otherwise, or without `lib
 - `aurora-main/extern/fsr_vulkan` builds the libraries. The interface is `upscaler_module.h`.
 - `AURORA_FSR_TIMING=1` logs the GPU time of the upscaler. Measured on an RX 9070 XT, quality mode: FSR 3.1 0.4 ms in 1080p
   and 0.8 to 1.6 ms in 4K, FSR 4 0.8 ms and 2.7 ms.
+
+To use a DLL that you already have, build with `FSR4=1 FSR4_DLL=/path/to/amd_fidelityfx_upscaler_vk.dll`. It must be the one from the
+FidelityFX SDK v2.4.0; the scripts compare its checksum.
+
+## Menu looks
+
+Options > System > "Menu theme" switches between Dark (default), Soft glass, Light and Classic, the blue glass of the game.
+`menu_theme = "dark"`, `"glass"`, `"light"` or `"classic"` in the `[system]` part of `Config.toml` does the same.
 
 ## European release
 
@@ -95,12 +115,17 @@ Fedora-based system (Nobara 44), AMD Radeon RX 9070 XT with RADV, December 2026,
   with interpolated frames, switching in the menu, FSR 3.1 when FSR 4 cannot start
 - score, health bar and subtitles are drawn after FSR 3.1 and FSR 4 at the output resolution: menus and the first scenes of
   all eight stages, in both releases
+- the package: complete setup of both releases without network, the US one in a plain Ubuntu 22.04 container; stopping and
+  going on; wrong and damaged discs; adding FSR 4 before and after the game; both games start from it and run at 60 fps
+- known: in the small default window (854x480) without FSR the title shows a thin line in the sky and a dark right edge; not
+  in 1080p
 - some cutscenes run at exactly 30 fps: the game itself asks for two retraces per frame there. Forcing 60 plays them at
   double speed
 
 ## Not checked yet
 
 - a complete playthrough
+- the package on a real Steam Deck or another distribution's desktop; its setup ran in a plain Ubuntu 22.04 container
 - sound by ear, other controllers, a real Wii Remote, gyro aiming
 - FSR 4 on older AMD cards: its network for them was only forced on the RX 9070 XT (1.7 ms in 1080p)
 - Nvidia and Intel graphics, fullscreen and resizing on a real X11 or Wayland desktop
