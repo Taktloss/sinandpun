@@ -112,6 +112,8 @@ fi
 
 step 'Build translator'
 dotnet build translator/Translator.sln -c Release --nologo -v quiet
+# The server collector keeps a heap per core and runs out of memory within a small limit.
+((BUILD_MEMORY_GB < 8)) && export DOTNET_gcServer=0
 translator() { dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll "$@"; }
 
 step 'Translate main.dol'
