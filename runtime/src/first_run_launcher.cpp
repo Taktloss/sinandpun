@@ -374,12 +374,22 @@ std::string Megabytes(uint64_t bytes) {
     return text;
 }
 
+// Distance between buttons. The flat looks have small ones, like the rows of the menu.
+float ButtonStep() { return Px(game_ui::Flat() ? 60.0f : 80.0f); }
+
 // Returns true when the button was activated by mouse. `hot` highlights it for keyboard / pad focus.
 bool Button(ImDrawList* dl, game_ui::Frame& in, ImVec2 centre, float widthU, const char* label, bool focused, bool primary) {
-    const ImVec2 half(Px(widthU) * 0.5f, Px(40.0f));
+    const ImVec2 half(Px(game_ui::Flat() ? widthU * 0.75f : widthU) * 0.5f, Px(game_ui::Flat() ? 24.0f : 40.0f));
     const ImVec2 mn(centre.x - half.x, centre.y - half.y), mx(centre.x + half.x, centre.y + half.y);
     const bool hover = in.mouseValid && game_ui::PointIn(in.mouse, mn, mx);
     const bool hot = hover || focused;
+    if (game_ui::Flat()) {
+        const game_ui::Theme& theme = game_ui::CurrentTheme();
+        dl->AddRectFilled(mn, mx, focused ? theme.accent : theme.cell, Px(10.0f));
+        if (hover && !focused) dl->AddRect(mn, mx, theme.accent, Px(10.0f), 0, std::max(1.0f, Px(2.0f)));
+        game_ui::TextCentered(dl, 24.0f, centre, focused ? theme.onAccent : game_ui::kWhite, label, game_ui::Outline::Thin);
+        return hover && in.mouseClicked;
+    }
     const ImU32 fill = primary ? (hot ? IM_COL32(74, 156, 255, 255) : IM_COL32(36, 112, 226, 255))
                                : (hot ? IM_COL32(120, 150, 186, 255) : IM_COL32(84, 114, 150, 255));
     game_ui::DrawPill(dl, mn, mx, fill, IM_COL32(244, 249, 253, 255), 1.0f, std::max(2.0f, Px(3.0f)));
@@ -400,6 +410,12 @@ bool Run(PrepareFolder prepareFolder) {
     // The default 854x480 window renders the 1080p-based UI far too small; use 720p while the launcher is up.
     SDL_Window* window = aurora_get_window();
     int originalW = 0, originalH = 0;
+    // Setup always happens in a window; the player's fullscreen mode comes back with the game.
+    const AuroraDisplayMode gameMode = aurora_get_display_mode();
+    if (gameMode != AURORA_DISPLAY_MODE_WINDOWED) {
+        aurora_set_display_mode(AURORA_DISPLAY_MODE_WINDOWED);
+        if (window) SDL_SyncWindow(window);
+    }
     bool resized = false;
     if (window && aurora_get_display_mode() == AURORA_DISPLAY_MODE_WINDOWED &&
         !(SDL_GetWindowFlags(window) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN))) {
@@ -555,7 +571,7 @@ bool Run(PrepareFolder prepareFolder) {
         DrawBackground(dl, size);
 
         const float cx = size.x * 0.5f;
-        const float panelW = std::min(Px(1100.0f), size.x - Px(60.0f)), panelH = Px(640.0f);
+        const float panelW = std::min(Px(1100.0f), size.x - Px(60.0f)), panelH = Px(game_ui::Flat() ? 580.0f : 640.0f);
         const float top = std::max(Px(20.0f), (size.y - panelH) * 0.5f - Px(20.0f));
         const ImVec2 pmin(cx - panelW * 0.5f, top), pmax(cx + panelW * 0.5f, top + panelH);
         game_ui::DrawGlassPanel(dl, pmin, pmax, 1.0f);
@@ -565,7 +581,7 @@ bool Run(PrepareFolder prepareFolder) {
         game_ui::TextCentered(dl, 40.0f, ImVec2(cx, top + Px(165.0f)), game_ui::kWhite, "STAR SUCCESSOR");
 
         const float bodyX = pmin.x + Px(90.0f), bodyW = panelW - Px(180.0f), bodyY = top + Px(225.0f);
-        const float btnY = top + panelH - Px(85.0f);
+        const float btnY = top + panelH - Px(game_ui::Flat() ? 70.0f : 85.0f);
         bool primary = false, secondary = false;
 
         if (l.phase == Phase::Idle || l.phase == Phase::Failed) {
@@ -620,11 +636,11 @@ bool Run(PrepareFolder prepareFolder) {
                 l.focus = 0;
             }
             int activated = -1;
-            float y = btnY - Px(80.0f) * float(buttons - 1);
+            float y = btnY - ButtonStep() * float(buttons - 1);
             if (pick) {
                 const std::string label = busy ? "Waiting for file dialog..." : "Use this " + std::string(pick->folder ? "folder" : "disc");
                 if (Button(dl, in, ImVec2(cx, y), 560.0f, label.c_str(), l.focus == 0, true)) activated = 0;
-                y += Px(80.0f);
+                y += ButtonStep();
             }
             const int discButton = pick ? 1 : 0;
             const char* discLabel = busy && !pick ? "Waiting for file dialog..."
@@ -632,7 +648,7 @@ bool Run(PrepareFolder prepareFolder) {
                                     : pick                     ? "Select a different disc image"
                                                                : "Select disc image";
             if (Button(dl, in, ImVec2(cx, y), 560.0f, discLabel, l.focus == discButton, !pick)) activated = discButton;
-            y += Px(80.0f);
+            y += ButtonStep();
             if (Button(dl, in, ImVec2(cx, y), 560.0f, "Select extracted folder", l.focus == discButton + 1, false)) activated = discButton + 1;
             if (activated < 0 && in.accept) activated = l.focus;
             if (!busy && activated >= 0) {
@@ -654,7 +670,7 @@ bool Run(PrepareFolder prepareFolder) {
             game_ui::DrawWrapped(dl, 20.0f, ImVec2(bodyX, bodyY + Px(42.0f)), bodyW, game_ui::kWhite, message, game_ui::Outline::Thin, 1.0f, false);
             const bool busy = l.dialogState.load() != 0;
             if (!busy && (in.up || in.down)) l.focus = 1 - l.focus;
-            primary = Button(dl, in, ImVec2(cx, btnY - Px(80.0f)), 560.0f, busy ? "Waiting for file dialog..." : "Select key file", l.focus == 0, true);
+            primary = Button(dl, in, ImVec2(cx, btnY - ButtonStep()), 560.0f, busy ? "Waiting for file dialog..." : "Select key file", l.focus == 0, true);
             secondary = Button(dl, in, ImVec2(cx, btnY), 560.0f, "Choose a different disc", l.focus == 1, false);
             if (!busy && in.back) {
                 l.phase = Phase::Idle;
@@ -678,11 +694,20 @@ bool Run(PrepareFolder prepareFolder) {
                                       game_ui::Ellipsize(detail, 22.0f, bodyW, true).c_str(), game_ui::Outline::Thin);
             }
             const ImVec2 bmin(bodyX, bodyY + Px(110.0f)), bmax(bodyX + bodyW, bodyY + Px(150.0f));
+            if (game_ui::Flat()) {
+                const float middle = (bmin.y + bmax.y) * 0.5f, thin = Px(5.0f);
+                dl->AddRectFilled(ImVec2(bmin.x, middle - thin), ImVec2(bmax.x, middle + thin), game_ui::CurrentTheme().track, thin);
+                if (fraction > 0.0f) {
+                    dl->AddRectFilled(ImVec2(bmin.x, middle - thin), ImVec2(bmin.x + std::max(2.0f * thin, (bmax.x - bmin.x) * fraction), middle + thin),
+                                      game_ui::CurrentTheme().accent, thin);
+                }
+            } else {
             game_ui::DrawPill(dl, bmin, bmax, IM_COL32(10, 30, 66, 230), IM_COL32(244, 249, 253, 255), 1.0f, std::max(2.0f, Px(3.0f)));
             const float fillW = (bmax.x - bmin.x - Px(8.0f)) * fraction;
             if (fillW > Px(20.0f)) {
                 game_ui::DrawPill(dl, ImVec2(bmin.x + Px(4.0f), bmin.y + Px(4.0f)), ImVec2(bmin.x + Px(4.0f) + fillW, bmax.y - Px(4.0f)),
                                   IM_COL32(74, 190, 255, 255), IM_COL32(0, 0, 0, 0), 1.0f);
+            }
             }
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - l.importStart).count();
             char info[128];
@@ -723,6 +748,7 @@ bool Run(PrepareFolder prepareFolder) {
     if (resized && window) {
         SDL_SetWindowSize(window, originalW, originalH);
     }
+    if (gameMode != AURORA_DISPLAY_MODE_WINDOWED) aurora_set_display_mode(gameMode);
     return true;
 }
 

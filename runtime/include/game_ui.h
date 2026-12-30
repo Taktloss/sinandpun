@@ -1,8 +1,8 @@
 #pragma once
 
 // Drawing and input layer for the in-game options menu. Everything is drawn straight into ImGui draw lists
-// (no ImGui windows or widgets) so the menu can match the game's own blue glass UI: rounded white-rimmed panel,
-// yellow outlined titles, white outlined item text, chevron buttons on adjustable rows, pill tabs.
+// (no ImGui windows or widgets) so the menu can have its own looks: three flat ones and the classic look that matches the
+// game's blue glass UI (rounded white-rimmed panel, yellow outlined titles, white outlined text, chevron buttons).
 //
 // Layout units ("u") are 1080p pixels; Scale() = window height / 1080, so the same code serves 720p to 4K.
 // The input model is controller first (d-pad / stick / A / B / X / Y / LB / RB) with keyboard and mouse
@@ -24,19 +24,31 @@ inline ImU32 Fade(ImU32 colour, float alpha) {
     return (colour & ~IM_COL32_A_MASK) | (static_cast<ImU32>(a + 0.5f) << IM_COL32_A_SHIFT);
 }
 
-inline constexpr ImU32 kWhite = IM_COL32(255, 255, 255, 255);
-inline constexpr ImU32 kTextNormal = IM_COL32(214, 230, 242, 255);
-inline constexpr ImU32 kTextDim = IM_COL32(196, 218, 236, 255);
-inline constexpr ImU32 kTextOutline = IM_COL32(12, 30, 52, 235);
-inline constexpr ImU32 kTitleYellow = IM_COL32(255, 238, 40, 255);
-inline constexpr ImU32 kTitleOutline = IM_COL32(70, 56, 0, 245);
-inline constexpr ImU32 kSection = IM_COL32(255, 240, 160, 255);
-inline constexpr ImU32 kWarn = IM_COL32(255, 196, 80, 255);
-inline constexpr ImU32 kGood = IM_COL32(150, 238, 150, 255);
-inline constexpr ImU32 kBad = IM_COL32(255, 130, 120, 255);
+// Looks of the menu ([system] menu_theme). Classic is the game's own blue glass; the others are flat.
+enum class Style : uint8_t { Dark, Glass, Light, Classic };
+
+// Text colours of the current look, set by SetStyle(). The names are those of the classic look.
+inline ImU32 kWhite, kTextNormal, kTextDim, kTextOutline, kTitleYellow, kTitleOutline, kSection, kWarn, kGood, kBad;
+
+// Surfaces of the flat looks.
+struct Theme {
+    Style style = Style::Classic;
+    ImU32 accent, onAccent;     // switches, sliders, selected tab, and the ink on them
+    ImU32 track, knob;          // switch or slider that is off, and its knob
+    ImU32 focusLeft, focusRight;  // highlighted row
+    ImU32 rule;                 // lines between rows
+    ImU32 panel, veil;          // dialogs, and the shade behind them
+    ImU32 cell;                 // key caps, binding cells, buttons
+    ImU32 preview;              // boxes of the stick and aim preview, always dark
+    ImU32 hud;                  // FPS box
+};
+const Theme& CurrentTheme();
+void SetStyle(Style style);
+inline bool Flat() { return CurrentTheme().style != Style::Classic; }
 
 // ---- scale and font --------------------------------------------------------------------------------
-// Adds the bundled UI font to the ImGui atlas. Idempotent; safe to call before the first frame or lazily.
+// Adds the bundled UI font to the ImGui atlas and applies the saved look. Idempotent; safe to call before the first
+// frame or lazily.
 void InstallFont();
 // False for the frame in which the atlas still has to be rebuilt; drawing then uses ImGui's default font.
 bool FontReady();
@@ -95,6 +107,8 @@ bool PointIn(ImVec2 p, ImVec2 min, ImVec2 max);
 // ---- primitives ------------------------------------------------------------------------------------
 void DrawGlassPanel(ImDrawList* dl, ImVec2 min, ImVec2 max, float alpha, float rimU = 9.0f, float radiusU = 40.0f);
 void DrawChevron(ImDrawList* dl, ImVec2 centre, float radiusPx, int dir, bool hot, bool enabled, float alpha);
+// Horizontal gradient; the vertical edges are straight.
+void DrawGradient(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 left, ImU32 right, float alpha);
 void DrawPill(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 fill, ImU32 rim, float alpha, float rimPx = 1.5f);
 enum class Badge { Restart, Recommended, Experimental, Confirm, Neutral };
 // Returns the width used in pixels. `pos` is the top-left corner.
@@ -182,6 +196,7 @@ private:
     struct Row;
     Row Begin(RowKind kind, float heightU, const char* help, uint32_t flags, bool resettable);
     void DrawLabel(const Row& row, const char* label, uint32_t flags, const char* recommended, const std::string& valueText);
+    int DrawFlatValue(const Row& row, const std::string& value, bool canLeft, bool canRight, ImU32 colour, bool dim);
     int DrawChevronValue(const Row& row, const std::string& value, bool canLeft, bool canRight, ImU32 colour,
                          bool dim);
 

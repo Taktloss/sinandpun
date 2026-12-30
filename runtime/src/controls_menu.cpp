@@ -105,8 +105,8 @@ void DrawDeviceMonitor(ListView& v) {
         const float S = game_ui::Scale();
         const float size = 116.0f * S;
         const float gap = 22.0f * S;
-        const ImU32 bg = IM_COL32(8, 30, 62, 150);
-        const ImU32 rim = IM_COL32(255, 255, 255, 110);
+        const ImU32 bg = game_ui::CurrentTheme().preview;
+        const ImU32 rim = game_ui::Flat() ? IM_COL32(0, 0, 0, 0) : IM_COL32(255, 255, 255, 110);
         const float top = mn.y + 2.0f * S;
         float x = mn.x + 4.0f * S;
         const InputMap::RawSample raw = AimInput::Sample();
@@ -144,7 +144,7 @@ void DrawDeviceMonitor(ListView& v) {
         const AimInput::MouseSample ms = AimInput::MouseNow();
         const float boxW = size * 1.35f;
         const ImVec2 pMin(x, top), pMax(x + boxW, top + size);
-        dl->AddRectFilled(pMin, pMax, IM_COL32(6, 20, 44, 190), 14.0f * S);
+        dl->AddRectFilled(pMin, pMax, game_ui::Flat() ? game_ui::CurrentTheme().preview : IM_COL32(6, 20, 44, 190), 14.0f * S);
         dl->AddRect(pMin, pMax, rim, 14.0f * S, 0, 1.5f);
         if (ms.valid && ms.winW > 0.f && ms.winH > 0.f) {
             const float u = std::clamp(ms.x / ms.winW, 0.f, 1.f), w = std::clamp(ms.y / ms.winH, 0.f, 1.f);
@@ -173,8 +173,8 @@ void DrawPreview(ListView& v, const AimSettings::Settings& s) {
         const float S = game_ui::Scale();
         const float size = 116.0f * S;
         const float gap = 22.0f * S;
-        const ImU32 bg = IM_COL32(8, 30, 62, 150);
-        const ImU32 rim = IM_COL32(255, 255, 255, 110);
+        const ImU32 bg = game_ui::CurrentTheme().preview;
+        const ImU32 rim = game_ui::Flat() ? IM_COL32(0, 0, 0, 0) : IM_COL32(255, 255, 255, 110);
         const float top = mn.y + 2.0f * S;
         float x = mn.x + 4.0f * S;
 
@@ -200,7 +200,7 @@ void DrawPreview(ListView& v, const AimSettings::Settings& s) {
         const float boxW = size * 1.35f;
         const ImVec2 pMin(x, top);
         const ImVec2 pMax(x + boxW, top + size);
-        dl->AddRectFilled(pMin, pMax, IM_COL32(6, 20, 44, 190), 14.0f * S);
+        dl->AddRectFilled(pMin, pMax, game_ui::Flat() ? game_ui::CurrentTheme().preview : IM_COL32(6, 20, 44, 190), 14.0f * S);
         dl->AddRect(pMin, pMax, rim, 14.0f * S, 0, 1.5f);
         const bool mouse = g_preview.arbiter.active == InputMap::AimSource::Mouse && s.mouse.enabled;
         const auto area = mouse ? c : DualAnalog::StickPointerConfig(c, RuntimeConfigFile::WiiSensorBarAbove());
@@ -240,11 +240,13 @@ void DrawPreview(ListView& v, const AimSettings::Settings& s) {
         // Legend
         const float lx = x;
         const char* lines[] = {"White: raw stick", "Green: shaped", "Orange: deadzone", "Blue: full deflection"};
+        const bool light = game_ui::CurrentTheme().style == game_ui::Style::Light;
         const ImU32 colours[] = {IM_COL32(255, 255, 255, 255), IM_COL32(110, 255, 120, 255), IM_COL32(255, 168, 80, 255),
                                  IM_COL32(110, 200, 255, 255)};
         float ly = top + 8.0f * S;
         for (int i = 0; i < 4; ++i) {
             if (lx + 150.0f * S > mx.x) break;
+            if (light) dl->AddCircleFilled(ImVec2(lx + 6.0f * S, ly + 10.0f * S), 8.0f * S, game_ui::CurrentTheme().preview, 16);
             dl->AddCircleFilled(ImVec2(lx + 6.0f * S, ly + 10.0f * S), 5.0f * S, colours[i], 12);
             game_ui::Text(dl, 20.0f, ImVec2(lx + 20.0f * S, ly), game_ui::kTextNormal, lines[i], game_ui::Outline::Thin);
             ly += 30.0f * S;

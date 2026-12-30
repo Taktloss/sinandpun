@@ -7,6 +7,7 @@
 //   [system] config_version = 1
 //            startup_cover = "auto" | "skip" | "button"   (next launch)
 //            show_frame_time = false                      (live)
+//            menu_theme = "dark" | "glass" | "light" | "classic"   (live)
 // Loading is tolerant: missing or unknown keys keep defaults and values are clamped.
 
 #include "runtime_config.h"
@@ -28,6 +29,10 @@ inline constexpr std::array<const char*, 3> kStartupCoverKeys = {"auto", "skip",
 inline constexpr std::array<const char*, 3> kStartupCoverLabels = {
     "Automatic (about 2 seconds)", "Skip", "Show until a button is pressed"};
 
+// Same order as game_ui::Style.
+inline constexpr std::array<const char*, 4> kMenuThemeKeys = {"dark", "glass", "light", "classic"};
+inline constexpr std::array<const char*, 4> kMenuThemeLabels = {"Dark", "Soft glass", "Light", "Classic"};
+
 inline constexpr std::array<const char*, 3> kScalingFilterKeys = {"bilinear", "area", "integer"};
 inline constexpr std::array<const char*, 3> kScalingFilterLabels = {
     "Bilinear (sharper)", "Area (smoother)", "Integer (upscaler off)"};
@@ -41,6 +46,7 @@ struct Values {
     int anisotropy = 16;         // aurora's own default when the config leaves it unset
     StartupCover startupCover = StartupCover::Auto;
     bool showFrameTime = false;
+    int menuTheme = 0;           // index into kMenuThemeKeys
 };
 
 inline int NearestChoice(int value, const int* choices, size_t count) {
@@ -54,6 +60,7 @@ inline int NearestChoice(int value, const int* choices, size_t count) {
 inline void Sanitize(Values& v) {
     v.scalingFilter = std::clamp(v.scalingFilter, 0, static_cast<int>(kScalingFilterKeys.size()) - 1);
     v.msaa = v.msaa > 1 ? 4 : 1;
+    v.menuTheme = std::clamp(v.menuTheme, 0, static_cast<int>(kMenuThemeKeys.size()) - 1);
     v.anisotropy = NearestChoice(v.anisotropy, kAnisotropyChoices.data(), kAnisotropyChoices.size());
 }
 
@@ -96,6 +103,9 @@ inline void Load(Values& v) {
         v.startupCover = static_cast<StartupCover>(IndexOf(kStartupCoverKeys, *s, static_cast<int>(v.startupCover)));
     }
     if (const auto b = FindConfigValue<bool>(d, "system", "show_frame_time")) v.showFrameTime = *b;
+    if (const auto s = FindConfigValue<std::string>(d, "system", "menu_theme")) {
+        v.menuTheme = IndexOf(kMenuThemeKeys, *s, v.menuTheme);
+    }
 }
 
 } // namespace detail
@@ -131,6 +141,8 @@ inline bool Save() {
     ok &= RuntimeConfigFile::WriteSetting("system", "startup_cover",
                                           RuntimeConfigFile::FormatString(kStartupCoverKeys[static_cast<size_t>(v.startupCover)]));
     ok &= RuntimeConfigFile::WriteSetting("system", "show_frame_time", v.showFrameTime ? "true" : "false");
+    ok &= RuntimeConfigFile::WriteSetting("system", "menu_theme",
+                                          RuntimeConfigFile::FormatString(kMenuThemeKeys[static_cast<size_t>(v.menuTheme)]));
     return ok;
 }
 

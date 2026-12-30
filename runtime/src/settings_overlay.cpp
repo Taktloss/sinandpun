@@ -1266,6 +1266,8 @@ void ResetDevicesPage() {
 void ResetSystemPage() {
     SystemSettings::Values sys = SystemSettings::Get();
     sys.startupCover = SystemSettings::StartupCover::Auto;
+    sys.menuTheme = 0;
+    game_ui::SetStyle(game_ui::Style::Dark);
     SystemSettings::Set(sys);
     SystemSettings::Save();
 }
@@ -2058,8 +2060,19 @@ void OpenUserDataFolder() {
 }
 #endif
 
+int g_pendingStyle = -1;  // applied between two frames, so that no frame mixes two looks
+
 void BuildSystemPage(ListView& v) {
     SystemSettings::Values sys = SystemSettings::Get();
+
+    v.Section("Menu");
+    if (v.Choice("Menu theme", &sys.menuTheme, SystemSettings::kMenuThemeLabels.data(),
+                 static_cast<int>(SystemSettings::kMenuThemeLabels.size()), 0,
+                 "The look of this menu. Classic is the blue glass of the game's own menus.")) {
+        SystemSettings::Set(sys);
+        SystemSettings::Save();
+        g_pendingStyle = sys.menuTheme;
+    }
 
     v.Section("Files");
     v.Info("Config", RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ResolveConfigPath()), game_ui::kTextNormal, true);
@@ -2198,7 +2211,128 @@ std::vector<std::pair<std::string, std::string>> FooterHints(const ListView& vie
 
 bool AnyModalActive();
 
+// Where the parts of the page go in the current look. Classic and Soft glass are a card with the tabs on top, Dark and
+// Light fill the screen and keep the tabs on the left.
+struct PageLayout {
+    ImVec2 titlePos;              // left edge, vertical centre
+    ImVec2 tabMin, tabMax;
+    ImVec2 listMin, listMax;
+    ImVec2 helpMin, helpMax;
+    ImVec2 hints;                 // left edge, vertical centre
+    bool sideTabs = false;
+};
+
+PageLayout DrawFlatBackground(ImDrawList* dl, float a) {
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float S = game_ui::Scale();
+    const auto U = [S](float u) { return u * S; };
+    const game_ui::Theme& theme = game_ui::CurrentTheme();
+    const float slide = (1.0f - a) * U(28.0f);
+    PageLayout p;
+    if (theme.style == game_ui::Style::Glass) {
+        const float pw = std::min(U(1380.0f), screen.x * 0.94f);
+        const float ph = std::min(U(970.0f), screen.y * 0.94f);
+        const ImVec2 mn(std::round((screen.x - pw) * 0.5f), std::round((screen.y - ph) * 0.5f + slide));
+        const ImVec2 mx(mn.x + pw, mn.y + ph);
+        dl->AddRectFilled(ImVec2(0, 0), screen, game_ui::Fade(theme.veil, a));
+        game_ui::DrawGlassPanel(dl, mn, mx, a, 0.0f, 28.0f);
+        p.titlePos = ImVec2(mn.x + U(60.0f), mn.y + U(68.0f));
+        p.tabMin = ImVec2(mn.x + U(44.0f), mn.y + U(120.0f));
+        p.tabMax = ImVec2(mx.x - U(44.0f), mn.y + U(178.0f));
+        p.listMin = ImVec2(mn.x + U(24.0f), mn.y + U(194.0f));
+        p.listMax = ImVec2(mx.x - U(16.0f), mx.y - U(188.0f));
+        p.helpMin = ImVec2(mn.x + U(68.0f), mx.y - U(178.0f));
+        p.helpMax = ImVec2(mx.x - U(68.0f), mx.y - U(92.0f));
+        p.hints = ImVec2(mn.x + U(68.0f), mx.y - U(50.0f));
+        return p;
+    }
+    // A 16:9 box in the middle, narrower on narrower screens.
+    const float width = std::min(screen.x, screen.y * 16.0f / 9.0f);
+    const float left = (screen.x - width) * 0.5f;
+    const float top = (screen.y - U(1080.0f)) * 0.5f;
+    const bool light = theme.style == game_ui::Style::Light;
+    if (light) {
+        const float band = top + U(74.0f), sheet = top + U(162.0f);
+        dl->AddRectFilled(ImVec2(0, 0), ImVec2(screen.x, band), game_ui::Fade(IM_COL32(225, 240, 248, 70), a));
+        dl->AddRectFilled(ImVec2(0, sheet), screen, game_ui::Fade(IM_COL32(243, 248, 251, 244), a));
+        game_ui::DrawGradient(dl, ImVec2(0, band), ImVec2(screen.x * 0.6f, sheet), IM_COL32(22, 52, 90, 255), IM_COL32(36, 89, 140, 250), a);
+        game_ui::DrawGradient(dl, ImVec2(screen.x * 0.6f, band), ImVec2(screen.x, sheet), IM_COL32(36, 89, 140, 250), IM_COL32(36, 89, 140, 90), a);
+    } else {
+        const float middle = left + width * 0.66f;
+        game_ui::DrawGradient(dl, ImVec2(0, 0), ImVec2(middle, screen.y), IM_COL32(5, 9, 15, 247), IM_COL32(5, 9, 15, 236), a);
+        game_ui::DrawGradient(dl, ImVec2(middle, 0), screen, IM_COL32(5, 9, 15, 236), IM_COL32(5, 9, 15, 110), a);
+    }
+    const float x = left + width * 0.25f - slide;
+    const float right = std::min(x + U(1090.0f), left + width - U(20.0f));
+    p.sideTabs = true;
+    p.titlePos = ImVec2(light ? left + width * 0.0885f : x + U(30.0f), top + U(light ? 118.0f : 116.0f));
+    p.tabMin = ImVec2(left + width * (light ? 0.075f : 0.0573f), top + U(196.0f));
+    p.tabMax = ImVec2(x - U(30.0f), top + U(196.0f + 64.0f * kTabCount));
+    p.listMin = ImVec2(x - U(14.0f), top + U(182.0f));
+    p.listMax = ImVec2(right, top + U(900.0f));
+    p.helpMin = ImVec2(x + U(30.0f), top + U(908.0f));
+    p.helpMax = ImVec2(right - U(62.0f), top + U(996.0f));
+    p.hints = ImVec2(x + U(30.0f), top + U(1030.0f));
+    return p;
+}
+
+void DrawFlatTabs(ImDrawList* dl, const PageLayout& p, const game_ui::Frame& in, bool live, float a) {
+    const float S = game_ui::Scale();
+    const auto U = [S](float u) { return u * S; };
+    const game_ui::Theme& theme = game_ui::CurrentTheme();
+    const bool dark = theme.style == game_ui::Style::Dark;
+    if (p.sideTabs) {
+        const float height = (p.tabMax.y - p.tabMin.y) / static_cast<float>(kTabCount);
+        if (dark) dl->AddRectFilled(p.tabMin, ImVec2(p.tabMin.x + std::max(2.0f, U(3.0f)), p.tabMax.y), game_ui::Fade(IM_COL32(29, 40, 50, 255), a));
+        for (int i = 0; i < kTabCount; ++i) {
+            const ImVec2 mn(p.tabMin.x, p.tabMin.y + height * static_cast<float>(i));
+            const ImVec2 mx(p.tabMax.x, mn.y + height);
+            const bool sel = i == g_tab;
+            const bool hot = live && in.mouseValid && game_ui::PointIn(in.mouse, mn, mx);
+            ImU32 ink = sel || hot ? game_ui::kWhite : game_ui::kTextDim;
+            if (sel && dark) {
+                dl->AddRectFilled(mn, ImVec2(mn.x + std::max(2.0f, U(3.0f)), mx.y), game_ui::Fade(theme.accent, a));
+            } else if (sel) {
+                dl->AddRectFilled(ImVec2(mn.x, mn.y + U(4.0f)), ImVec2(mx.x, mx.y - U(4.0f)), game_ui::Fade(IM_COL32(36, 89, 140, 255), a), U(14.0f));
+                ink = theme.onAccent;
+            }
+            const char* name = kTabNames[static_cast<size_t>(i)];
+            game_ui::Text(dl, 27.0f, ImVec2(mn.x + U(30.0f), (mn.y + mx.y - game_ui::TextSize(27.0f, name).y) * 0.5f), ink, name, game_ui::Outline::None, a);
+            if (hot && in.mouseClicked) SelectTab(i);
+        }
+        return;
+    }
+    const float round = (p.tabMax.y - p.tabMin.y) * 0.5f;
+    dl->AddRectFilled(p.tabMin, p.tabMax, game_ui::Fade(IM_COL32(6, 22, 42, 90), a), round);
+    float text = 0.0f;
+    for (const auto& name : kTabNames) text += game_ui::TextSize(25.0f, &name[0]).x;
+    const float inset = U(6.0f);
+    const float room = p.tabMax.x - p.tabMin.x - inset * 2.0f;
+    const float size = text > room * 0.86f ? 25.0f * room * 0.86f / text : 25.0f;
+    float used = 0.0f;
+    for (const auto& name : kTabNames) used += game_ui::TextSize(size, &name[0]).x;
+    const float pad = (room - used) / static_cast<float>(kTabCount);
+    float x = p.tabMin.x + inset;
+    for (int i = 0; i < kTabCount; ++i) {
+        const char* name = kTabNames[static_cast<size_t>(i)];
+        const ImVec2 mn(x, p.tabMin.y + inset);
+        const ImVec2 mx(x + game_ui::TextSize(size, name).x + pad, p.tabMax.y - inset);
+        const bool sel = i == g_tab;
+        const bool hot = live && in.mouseValid && game_ui::PointIn(in.mouse, mn, mx);
+        if (sel) dl->AddRectFilled(mn, mx, game_ui::Fade(IM_COL32(236, 246, 252, 255), a), round);
+        else if (hot) dl->AddRectFilled(mn, mx, game_ui::Fade(theme.cell, a), round);
+        game_ui::TextCentered(dl, size, ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f), sel ? theme.onAccent : game_ui::kTextNormal, name,
+                              game_ui::Outline::None, a);
+        if (hot && in.mouseClicked) SelectTab(i);
+        x = mx.x;
+    }
+}
+
 void DrawMenu(game_ui::Frame& in, bool interactive) {
+    if (g_pendingStyle >= 0) {
+        game_ui::SetStyle(static_cast<game_ui::Style>(g_pendingStyle));
+        g_pendingStyle = -1;
+    }
     if (!g_menuVisible) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const ImGuiIO& io = ImGui::GetIO();
@@ -2218,6 +2352,18 @@ void DrawMenu(game_ui::Frame& in, bool interactive) {
     }
     g_tabAnim = std::min(1.0f, g_tabAnim + in.dt * 7.0f);
 
+    auto U = [&](float u) { return u * S; };
+    const bool flat = game_ui::Flat();
+    std::string title = kTabNames[static_cast<size_t>(g_tab)];
+    if (g_tab == kTabControls) title += ": " + std::string(kControlsPageNames[static_cast<size_t>(g_controlsPage)]);
+    PageLayout page;
+    if (flat) {
+        page = DrawFlatBackground(dl, a);
+        const ImU32 ink = game_ui::CurrentTheme().style == game_ui::Style::Light ? IM_COL32(255, 255, 255, 255) : game_ui::kTitleYellow;
+        game_ui::Text(dl, 48.0f, ImVec2(page.titlePos.x, page.titlePos.y - game_ui::TextSize(48.0f, title.c_str()).y * 0.5f), ink, title.c_str(),
+                      game_ui::Outline::None, a);
+        DrawFlatTabs(dl, page, in, live, a);
+    } else {
     dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, game_ui::Fade(IM_COL32(0, 8, 22, 150), a));
     const float pw = snapX(std::min(1320.0f * S, io.DisplaySize.x * 0.94f));
     const float ph = snapY(std::min(960.0f * S, io.DisplaySize.y * 0.94f));
@@ -2226,7 +2372,6 @@ void DrawMenu(game_ui::Frame& in, bool interactive) {
                       snapY((io.DisplaySize.y - ph) * 0.5f + slide));
     const ImVec2 pmax(snapX(pmin.x + pw), snapY(pmin.y + ph));
     game_ui::DrawGlassPanel(dl, pmin, pmax, a, 9.0f, 42.0f);
-    auto U = [&](float u) { return u * S; };
 
     // Caption, page icon and title.
     game_ui::TextCentered(dl, 20.0f, ImVec2((pmin.x + pmax.x) * 0.5f, pmin.y + U(30.0f)), game_ui::kTextNormal,
@@ -2238,8 +2383,6 @@ void DrawMenu(game_ui::Frame& in, bool interactive) {
         dl->AddRect(bmin, bmax, game_ui::Fade(IM_COL32(255, 255, 255, 235), a), U(14.0f), 0, std::max(1.5f, U(3.0f)));
         DrawTabIcon(dl, g_tab, ImVec2((bmin.x + bmax.x) * 0.5f, (bmin.y + bmax.y) * 0.5f), U(40.0f), game_ui::kWhite, a);
     }
-    std::string title = kTabNames[static_cast<size_t>(g_tab)];
-    if (g_tab == kTabControls) title += ": " + std::string(kControlsPageNames[static_cast<size_t>(g_controlsPage)]);
     game_ui::TextCentered(dl, 50.0f, ImVec2((pmin.x + pmax.x) * 0.5f, pmin.y + U(84.0f)), game_ui::kTitleYellow, title.c_str(),
                           game_ui::Outline::Thick, a);
 
@@ -2294,11 +2437,16 @@ void DrawMenu(game_ui::Frame& in, bool interactive) {
         }
     }
 
+    page.listMin = ImVec2(pmin.x + U(8.0f), pmin.y + U(206.0f));
+    page.listMax = ImVec2(pmax.x - U(8.0f), pmax.y - U(232.0f));
+    page.helpMin = ImVec2(pmin.x + U(48.0f), pmax.y - U(222.0f));
+    page.helpMax = ImVec2(pmax.x - U(48.0f), pmax.y - U(108.0f));
+    page.hints = ImVec2(pmin.x + U(52.0f), pmax.y - U(62.0f));
+    }
+
     // Content list.
-    const ImVec2 cmin(pmin.x + U(8.0f), pmin.y + U(206.0f));
-    const ImVec2 cmax(pmax.x - U(8.0f), pmax.y - U(232.0f));
     const float ease = Ease(g_tabAnim);
-    game_ui::ListView v(StateForCurrentPage(), in, dl, cmin, cmax, live, a * ease, (1.0f - ease) * static_cast<float>(g_tabDir) * U(46.0f));
+    game_ui::ListView v(StateForCurrentPage(), in, dl, page.listMin, page.listMax, live, a * ease, (1.0f - ease) * static_cast<float>(g_tabDir) * U(46.0f));
     switch (g_tab) {
     case kTabCoop: BuildCoopPage(v); break;
     case kTabDisplay: BuildDisplayPage(v); break;
@@ -2326,29 +2474,30 @@ void DrawMenu(game_ui::Frame& in, bool interactive) {
 
     // Help line for the highlighted row.
     {
-        const ImVec2 hmin(pmin.x + U(48.0f), pmax.y - U(222.0f));
-        const ImVec2 hmax(pmax.x - U(48.0f), pmax.y - U(108.0f));
-        dl->AddRectFilled(hmin, hmax, game_ui::Fade(IM_COL32(8, 30, 62, 120), a), U(16.0f));
-        dl->AddRect(hmin, hmax, game_ui::Fade(IM_COL32(255, 255, 255, 70), a), U(16.0f), 0, 1.0f);
+        const ImVec2 hmin = page.helpMin;
+        const ImVec2 hmax = page.helpMax;
+        const float inset = flat ? 0.0f : U(20.0f);
+        if (!flat) {
+            dl->AddRectFilled(hmin, hmax, game_ui::Fade(IM_COL32(8, 30, 62, 120), a), U(16.0f));
+            dl->AddRect(hmin, hmax, game_ui::Fade(IM_COL32(255, 255, 255, 70), a), U(16.0f), 0, 1.0f);
+        }
         const std::string& help = v.FocusedHelp();
         dl->PushClipRect(hmin, hmax, true);
-        const float wrap = hmax.x - hmin.x - U(40.0f);
+        const float wrap = hmax.x - hmin.x - inset * 2.0f;
         float helpSize = 23.0f;
         const float availableHeight = hmax.y - hmin.y - U(18.0f);
         while (helpSize > 16.0f && game_ui::WrappedHeight(helpSize, wrap, help) > availableHeight) {
             helpSize -= 1.0f;
         }
         const float textH = game_ui::WrappedHeight(helpSize, wrap, help);
-        game_ui::DrawWrapped(dl, helpSize, ImVec2(hmin.x + U(20.0f), hmin.y + (hmax.y - hmin.y - textH) * 0.5f), wrap, game_ui::kWhite,
+        game_ui::DrawWrapped(dl, helpSize, ImVec2(hmin.x + inset, hmin.y + (hmax.y - hmin.y - textH) * 0.5f), wrap, flat ? game_ui::kTextDim : game_ui::kWhite,
                              help, game_ui::Outline::Thin, a);
         dl->PopClipRect();
     }
 
     // Context-sensitive button hints.
     {
-        const float cy = pmax.y - U(62.0f);
-        const float left = pmin.x + U(52.0f);
-        game_ui::DrawHints(dl, ImVec2(left, cy), FooterHints(v, in.device), a, 0);
+        game_ui::DrawHints(dl, page.hints, FooterHints(v, in.device), a, 0);
     }
 }
 
@@ -2480,8 +2629,8 @@ void DrawFpsOverlay() {
         const float h = game_ui::Px(56.0f);
         const ImVec2 mn(anchor.x - w, anchor.y + used + game_ui::Px(6.0f));
         const ImVec2 mx(anchor.x, mn.y + h);
-        dl->AddRectFilled(mn, mx, IM_COL32(10, 36, 72, 175), game_ui::Px(12.0f));
-        dl->AddRect(mn, mx, IM_COL32(255, 255, 255, 120), game_ui::Px(12.0f), 0, 1.0f);
+        dl->AddRectFilled(mn, mx, game_ui::CurrentTheme().hud, game_ui::Px(12.0f));
+        if (!game_ui::Flat()) dl->AddRect(mn, mx, IM_COL32(255, 255, 255, 120), game_ui::Px(12.0f), 0, 1.0f);
         const float pad = game_ui::Px(8.0f);
         const float step = (w - pad * 2.0f) / static_cast<float>(s_frameTimes.size() - 1);
         const float y16 = mx.y - pad - (h - pad * 2.0f) * (16.7f / 33.3f);
@@ -2518,13 +2667,13 @@ void DrawStartupScreen() {
     dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 255));
     const float cx = io.DisplaySize.x * 0.5f;
     const float cy = io.DisplaySize.y * 0.5f;
-    game_ui::TextCentered(dl, 76.0f, ImVec2(cx, cy - game_ui::Px(46.0f)), game_ui::kTitleYellow, "Sin & Punishment", game_ui::Outline::Thick);
-    game_ui::TextCentered(dl, 40.0f, ImVec2(cx, cy + game_ui::Px(24.0f)), game_ui::kWhite, "Star Successor recomp", game_ui::Outline::Thick);
+    game_ui::TextCentered(dl, 76.0f, ImVec2(cx, cy - game_ui::Px(46.0f)), game_ui::Flat() ? IM_COL32(236, 242, 246, 255) : game_ui::kTitleYellow, "Sin & Punishment", game_ui::Outline::Thick);
+    game_ui::TextCentered(dl, 40.0f, ImVec2(cx, cy + game_ui::Px(24.0f)), game_ui::Flat() ? IM_COL32(53, 192, 245, 255) : game_ui::kWhite, "Star Successor recomp", game_ui::Outline::Thick);
     float y = cy + game_ui::Px(96.0f);
     if (g_bootShaderNotice && !g_bootShadersReady.load(std::memory_order_relaxed)) {
         char line[96];
         std::snprintf(line, sizeof(line), "Compiling shaders, please hold on: %u remaining", aurora_get_queued_pipeline_count());
-        game_ui::TextCentered(dl, 26.0f, ImVec2(cx, y), game_ui::kTextNormal, line, game_ui::Outline::Thin);
+        game_ui::TextCentered(dl, 26.0f, ImVec2(cx, y), IM_COL32(200, 214, 226, 255), line, game_ui::Outline::Thin);
         y += game_ui::Px(40.0f);
     }
     const bool waitForButton = SystemSettings::Get().startupCover == SystemSettings::StartupCover::Button &&
