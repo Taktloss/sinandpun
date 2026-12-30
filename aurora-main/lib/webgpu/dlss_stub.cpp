@@ -68,6 +68,8 @@ Status status() {
 }
 
 bool fsr_ready() noexcept { return false; }
+void set_fsr_version(int) noexcept {}
+bool fsr4_available() noexcept { return false; }
 bool ready() noexcept { return false; }
 bool probing() noexcept { return false; }
 void shutdown() noexcept {}

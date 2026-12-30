@@ -257,11 +257,13 @@ function(mkw_configure_product target)
         # here for the same reason: music_attenuation.cpp's dlopen(libdbus-1) lives in those
         # objects (empty string on glibc >= 2.34, where dl* is in libc).
         target_link_libraries(${target} PRIVATE mkw::libco ${CMAKE_DL_LIBS})
-        if(TARGET sin_fsr3)
-            add_dependencies(${target} sin_fsr3)
-            add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:sin_fsr3> $<TARGET_FILE_DIR:${target}> VERBATIM)
-        endif()
+        foreach(upscaler sin_fsr3 sin_fsr4)
+            if(TARGET ${upscaler})
+                add_dependencies(${target} ${upscaler})
+                add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:${upscaler}> $<TARGET_FILE_DIR:${target}> VERBATIM)
+            endif()
+        endforeach()
     endif()
     if(MKW_PLATFORM_WINDOWS)
         set(streamline_bin "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../third_party/nvidia/streamline/bin/x64")

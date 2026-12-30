@@ -1429,6 +1429,22 @@ void aurora_set_dlss_motion_vectors(bool enabled) {
 #endif
 }
 
+void aurora_set_fsr_version(int major) {
+#ifdef AURORA_ENABLE_GX
+  aurora::webgpu::dlss::set_fsr_version(major);
+#else
+  (void)major;
+#endif
+}
+
+bool aurora_fsr4_available() {
+#ifdef AURORA_ENABLE_GX
+  return aurora::webgpu::dlss::fsr4_available();
+#else
+  return false;
+#endif
+}
+
 void aurora_capture_present_image(const char* pngPath) {
 #ifdef AURORA_ENABLE_GX
   aurora::webgpu::upscale::request_capture(pngPath != nullptr ? pngPath : "");

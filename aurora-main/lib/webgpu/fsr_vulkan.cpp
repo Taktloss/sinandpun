@@ -220,6 +220,9 @@ struct Runtime {
   uint32_t frameIndex = 0;
   wgpu::SharedFence done; // the last upscaler submission, for Dawn to wait on
   Module fsr3;
+  Module fsr4; // empty without the library, on GPUs that lack its features, and after it failed to start
+  std::atomic<bool> fsr4Available{false};
+  std::atomic<int> version{0}; // set_fsr_version()
   ~Runtime() {
     if (initThread.joinable()) initThread.join(); // shutdown() normally joins it
   }
@@ -259,7 +262,7 @@ const char* create_device(uint32_t vendorId, uint32_t deviceId) {
   const auto createInstance = reinterpret_cast<PFN_vkCreateInstance>(g_rt.getInstanceProcAddr(nullptr, "vkCreateInstance"));
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.pApplicationName = "sinandpun upscaler";
-  app.apiVersion = VK_API_VERSION_1_2;
+  app.apiVersion = VK_API_VERSION_1_3; // FSR 4 needs 1.3; a 1.2 device is enough for FSR 3
   VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ici.pApplicationInfo = &app;
   if (!createInstance || createInstance(&ici, nullptr, &g_rt.instance) != VK_SUCCESS) return "no Vulkan 1.2 instance";
@@ -285,14 +288,14 @@ const char* create_device(uint32_t vendorId, uint32_t deviceId) {
   g_rt.timestampPeriod = properties.limits.timestampPeriod;
   vk.GetPhysicalDeviceMemoryProperties(g_rt.physicalDevice, &g_rt.memory);
 
-  constexpr const char* extensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
+  std::vector<const char*> extensions = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
   vk.EnumerateDeviceExtensionProperties(g_rt.physicalDevice, nullptr, &count, nullptr);
   std::vector<VkExtensionProperties> supportedExtensions(count);
   vk.EnumerateDeviceExtensionProperties(g_rt.physicalDevice, nullptr, &count, supportedExtensions.data());
-  for (const char* wanted : extensions) {
-    if (std::ranges::none_of(supportedExtensions, [&](const auto& e) { return std::string_view(e.extensionName) == wanted; }))
-      return "the driver cannot share memory and semaphores";
-  }
+  const auto supported = [&](std::string_view name) {
+    return std::ranges::any_of(supportedExtensions, [&](const auto& e) { return e.extensionName == name; });
+  };
+  if (!std::ranges::all_of(extensions, supported)) return "the driver cannot share memory and semaphores";
 
   vk.GetPhysicalDeviceQueueFamilyProperties(g_rt.physicalDevice, &count, nullptr);
   std::vector<VkQueueFamilyProperties> families(count);
@@ -305,12 +308,55 @@ const char* create_device(uint32_t vendorId, uint32_t deviceId) {
   VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   features.pNext = &features12;
+  // What FSR 4 can use: the FP8 network wants the cooperative matrices, the INT8 ones the dot products and derivatives.
+  VkPhysicalDeviceVulkan11Features features11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+  VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+  VkPhysicalDeviceShaderFloat8FeaturesEXT float8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+  VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivatives{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+  const bool fsr4 = g_rt.fsr4.handle && properties.apiVersion >= VK_API_VERSION_1_3;
+  if (fsr4) {
+    features12.pNext = &features11;
+    features11.pNext = &features13;
+    void** next = &features13.pNext;
+    const auto extend = [&](const char* name, auto& feature) {
+      if (!supported(name)) return;
+      extensions.push_back(name);
+      *next = &feature;
+      next = &feature.pNext;
+    };
+    extend(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, matrix);
+    extend(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, float8);
+    extend(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, derivatives);
+  }
   vk.GetPhysicalDeviceFeatures2(g_rt.physicalDevice, &features);
   g_rt.shaderFloat16 = features12.shaderFloat16 && features.features.shaderInt16;
-  features12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-  features12.shaderFloat16 = g_rt.shaderFloat16;
+
+  // Enable what is needed and supported, nothing else.
+  const auto have = features.features;
   features.features = {};
-  features.features.shaderInt16 = g_rt.shaderFloat16;
+  features.features.shaderInt16 = fsr4 ? have.shaderInt16 : g_rt.shaderFloat16;
+  const auto have12 = features12;
+  features12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, have12.pNext};
+  features12.shaderFloat16 = fsr4 ? have12.shaderFloat16 : g_rt.shaderFloat16;
+  if (fsr4) {
+    features.features.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
+    features.features.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
+    features12.shaderInt8 = have12.shaderInt8;
+    features12.vulkanMemoryModel = have12.vulkanMemoryModel;
+    const auto have11 = features11;
+    features11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, have11.pNext};
+    features11.storageBuffer16BitAccess = have11.storageBuffer16BitAccess;
+    features11.variablePointersStorageBuffer = have11.variablePointersStorageBuffer;
+    features11.variablePointers = have11.variablePointers;
+    const auto have13 = features13;
+    features13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, have13.pNext};
+    features13.subgroupSizeControl = have13.subgroupSizeControl;
+    features13.shaderIntegerDotProduct = have13.shaderIntegerDotProduct;
+    matrix.cooperativeMatrixRobustBufferAccess = VK_FALSE;
+    derivatives.computeDerivativeGroupQuads = VK_FALSE;
+  }
 
   const float priority = 1.f;
   VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -321,8 +367,8 @@ const char* create_device(uint32_t vendorId, uint32_t deviceId) {
   dci.pNext = &features;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = std::size(extensions);
-  dci.ppEnabledExtensionNames = extensions;
+  dci.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+  dci.ppEnabledExtensionNames = extensions.data();
   if (vk.CreateDevice(g_rt.physicalDevice, &dci, nullptr, &g_rt.device) != VK_SUCCESS) return "second Vulkan device failed";
 #define SIN_VK_LOAD(name)                                                                                              \
   vk.name = reinterpret_cast<PFN_vk##name>(vk.GetDeviceProcAddr(g_rt.device, "vk" #name));                             \
@@ -648,6 +694,7 @@ void close_all(std::vector<int>& files) {
 // ---- per-configuration instance ---------------------------------------------------------------------------------
 struct ConfigKey {
   uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
+  const Module* module = nullptr;
   bool operator==(const ConfigKey&) const = default;
 };
 
@@ -708,7 +755,7 @@ bool create_instance(const ConfigKey& key) {
   g_instance = std::make_unique<Instance>(); // destroy_instance() cleans up a partial one
   Instance& inst = *g_instance;
   inst.key = key;
-  inst.module = &g_rt.fsr3;
+  inst.module = key.module;
   using U = wgpu::TextureUsage;
   using F = wgpu::TextureFormat;
   constexpr auto target = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -909,26 +956,41 @@ void start(const wgpu::Device& device, const wgpu::AdapterInfo& adapterInfo, wgp
   g_rt.dawn = device;
   g_rt.dawnQueue = device.GetQueue();
   g_rt.initThread = std::thread([vendorId = adapterInfo.vendorID, deviceId = adapterInfo.deviceID] {
-    if (!load(g_rt.fsr3, "libsin_fsr3.so")) return;
+    const bool fsr3 = load(g_rt.fsr3, "libsin_fsr3.so");
+    const bool fsr4 = load(g_rt.fsr4, "libsin_fsr4.so");
+    if (!fsr3 && !fsr4) return;
     if (const char* why = create_device(vendorId, deviceId)) {
       logf(1, "Temporal FSR is off: %s", why);
       return;
     }
-    logf(0, "%s available", g_rt.fsr3.name.c_str());
+    if (fsr4) g_rt.fsr4Available.store(true);
+    logf(0, "Temporal FSR available: %s %s", g_rt.fsr4.name.c_str(), g_rt.fsr3.name.c_str());
     g_rt.available.store(true, std::memory_order_release);
   });
 }
 
 bool fsr_ready() noexcept { return g_rt.available.load(std::memory_order_acquire); }
+void set_fsr_version(int major) noexcept { g_rt.version.store(major); }
+bool fsr4_available() noexcept { return fsr_ready() && g_rt.fsr4Available.load(); }
+
+namespace {
+const Module* choose_module() {
+  const bool fsr4 = g_rt.fsr4Available.load() && (g_rt.version.load() != 3 || !g_rt.fsr3.handle);
+  if (fsr4) return &g_rt.fsr4;
+  return g_rt.fsr3.handle ? &g_rt.fsr3 : nullptr;
+}
+} // namespace
 
 void shutdown() noexcept {
   if (g_rt.initThread.joinable()) g_rt.initThread.join();
   g_rt.available.store(false);
+  g_rt.fsr4Available.store(false);
   destroy_instance();
   g_pipes = {};
   g_rt.done = {};
   destroy_device();
   unload(g_rt.fsr3);
+  unload(g_rt.fsr4);
   g_failed = false;
   g_rt.dawn = {};
   g_rt.dawnQueue = {};
@@ -936,13 +998,22 @@ void shutdown() noexcept {
 
 bool dispatch(wgpu::CommandEncoder& encoder, const DispatchParams& p, Output& output) {
   if (!p.fsr || !fsr_ready()) return false;
-  const ConfigKey key{p.renderWidth, p.renderHeight, p.outputWidth, p.outputHeight};
+  ConfigKey key{p.renderWidth, p.renderHeight, p.outputWidth, p.outputHeight, choose_module()};
+  if (!key.module) return false;
   if (g_failed && g_failedKey == key) return false;
   g_failed = false;
   if (key.rw == 0 || key.rh == 0 || key.ow < key.rw || key.oh < key.rh || !p.color || !ensure_pipelines()) return false;
   if (!g_instance || g_instance->key != key) {
     destroy_instance();
-    if (!create_instance(key)) return fail(key, "could not create its resources");
+    bool created = create_instance(key);
+    if (!created && key.module == &g_rt.fsr4) {
+      // The GPU cannot run the network: FSR 3 for the rest of the session.
+      g_rt.fsr4Available.store(false);
+      destroy_instance();
+      key.module = choose_module();
+      created = key.module && create_instance(key);
+    }
+    if (!created) return fail(key, "could not create its resources");
   }
   Instance& inst = *g_instance;
   if (static_cast<bool>(p.depth) != inst.hadSceneDepth) inst.needReset = true;

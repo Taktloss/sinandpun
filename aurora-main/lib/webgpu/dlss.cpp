@@ -1029,6 +1029,8 @@ void start(const wgpu::Device& device, const wgpu::AdapterInfo& adapterInfo, wgp
 }
 
 bool fsr_ready() noexcept { return g_rt.fsrAvailable.load(); }
+void set_fsr_version(int) noexcept {}
+bool fsr4_available() noexcept { return false; }
 
 bool ready() noexcept { return g_rt.state.load(std::memory_order_acquire) == State::Ready; }
 

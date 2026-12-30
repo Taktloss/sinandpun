@@ -269,6 +269,9 @@ bool aurora_frame_generation_active(void);
 void aurora_set_frame_generation(bool enabled);
 void aurora_set_reflex(bool enabled);
 void aurora_set_dlss_motion_vectors(bool enabled);
+// Linux: 0 = the newest temporal FSR the GPU supports, 3 = FSR 3.1, 4 = FSR 4.
+void aurora_set_fsr_version(int major);
+bool aurora_fsr4_available(void);
 // Saves the final game image (upscaled, before the overlay is drawn) of the next presented frame as a PNG.
 void aurora_capture_present_image(const char* pngPath);
 

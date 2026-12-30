@@ -58,6 +58,8 @@ struct RuntimeUserConfig {
     std::optional<std::string> upscaler;
     std::optional<std::string> fsrQuality;
     std::optional<uint32_t> fsrSharpness;
+    // video.fsr_version (Linux, video.upscaler = "fsr3"): 4 = FSR 4 where the GPU supports it, 3 = always FSR 3.1.
+    std::optional<uint32_t> fsrVersion;
     // video.dlss_mode (used when video.upscaler = "dlss"): ultra_performance, performance, balanced, quality or dlaa;
     // video.dlss_sharpness: 0-100 (0 = no sharpening after DLSS); video.dlss_motion_vectors: enable image-based motion estimation
     // for presentations without a GX velocity snapshot.
@@ -919,6 +921,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
             config.fsrSharpness =
                 static_cast<uint32_t>(std::lround(std::clamp(*sharpness, 0.0f, 100.0f)));
         }
+        if (const auto version = FindConfigFloat(document, "video", "fsr_version")) {
+            config.fsrVersion = *version < 4.0f ? 3u : 4u;
+        }
         if (const auto mode = FindConfigValue<std::string>(document, "video", "dlss_mode")) {
             if (const auto parsed = ParseDlssMode(*mode)) {
                 config.dlssMode = *parsed;
@@ -1303,6 +1308,11 @@ inline bool SetFsrSharpness(uint32_t value) {
     return WriteSetting("video", "fsr_sharpness", std::to_string(value));
 }
 
+inline bool SetFsrVersion(uint32_t value) {
+    Mutable().fsrVersion = value;
+    return WriteSetting("video", "fsr_version", std::to_string(value));
+}
+
 inline bool SetDlssMode(const std::string& value) {
     const auto parsed = ParseDlssMode(value);
     if (!parsed) {
@@ -1626,6 +1636,10 @@ inline std::string FsrQuality(std::string fallback = "quality") {
 
 inline uint32_t FsrSharpness(uint32_t fallback = kDefaultFsrSharpness) {
     return std::min<uint32_t>(Get().fsrSharpness.value_or(fallback), 100u);
+}
+
+inline uint32_t FsrVersion() {
+    return Get().fsrVersion.value_or(4u);
 }
 
 inline std::string DlssMode(std::string fallback = kDlssModes[kDefaultDlssModeIndex].name) {

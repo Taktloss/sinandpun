@@ -12,6 +12,7 @@
 #   MEMORY=full   four fifths of it, the fastest build
 #   JOBS=n        parallel compile jobs (default: what fits into that memory)
 #   FSR3=0        build without AMD FSR 3.1 (its sources are downloaded once, about 170 MB)
+#   FSR4=1        add AMD FSR 4 (downloads AMD's DLL once, 36 MB; its shaders are taken out of it)
 #   BUILD_DIR=d   build directory (default: build/linux)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -24,7 +25,7 @@ if [[ ${1:-} == --eu ]]; then
     python3 tools/port_region.py build/eu
     mkdir -p build/eu/orig
     ln -sfn "$root/orig/R2VP01" build/eu/orig/R2VP01
-    export FSR3_DIR="$root/third_party/amd/fsr3"
+    export FSR3_DIR="$root/third_party/amd/fsr3" FSR4_DIR="$root/third_party/amd/fsr4"
     image=${1:+$(realpath -- "$1")}
     key=${2:+$(realpath -- "$2")}
     export GAME_ID=R2VP01
@@ -88,6 +89,14 @@ else
     if tools/fetch_fsr_linux.sh; then fsr3=$FSR3_DIR; else echo 'Building without FSR 3.1.' >&2; fi
 fi
 
+export FSR4_DIR=${FSR4_DIR:-$root/third_party/amd/fsr4}
+fsr4=
+if [[ ${FSR4:-0} == 1 ]]; then
+    step 'FSR 4 sources'
+    tools/fetch_fsr4_linux.sh
+    fsr4=$FSR4_DIR
+fi
+
 step 'Configure host tools'
 cmake -S runtime -B build/linux-tools -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
@@ -126,7 +135,7 @@ python3 tools/module_shards.py
 step "Compile ($JOBS jobs)"
 cmake -S runtime -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
-    -DMKW_X86_CPU_PROFILE="${CPU_PROFILE:-v3}" -DSIN_FSR3_DIR="$fsr3"
+    -DMKW_X86_CPU_PROFILE="${CPU_PROFILE:-v3}" -DSIN_FSR3_DIR="$fsr3" -DSIN_FSR4_DIR="$fsr4"
 cmake --build "$build" --target WiiCompiled --parallel "$JOBS"
 echo
 echo "Done: $root/$build/sinandpun"

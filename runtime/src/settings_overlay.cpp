@@ -276,7 +276,7 @@ void LimitResolutionForFrameRate() {
 // One selector for every upscaler. Index 0 = off, 1 = FSR 1 (spatial); further upscalers (DLSS, FSR 3) append
 // a label and a config name here and a branch in ApplyUpscaler().
 #if defined(__linux__)
-constexpr const char* kTemporalFsrLabel = "AMD FSR 3.1 (temporal)";
+constexpr const char* kTemporalFsrLabel = "AMD FSR 3.1 / 4 (temporal)";
 constexpr const char* kTemporalFsrNeeds = "it needs Vulkan and libsin_fsr3.so beside the game";
 #else
 constexpr const char* kTemporalFsrLabel = "AMD FSR (temporal, DX12)";
@@ -371,6 +371,7 @@ void ApplyHdWorld(bool enabled) {
 int g_upscaler = UpscalerIndexFromConfig();
 int g_fsrQuality = FsrQualityIndexFromConfig();
 float g_fsrSharpness = static_cast<float>(RuntimeConfigFile::FsrSharpness());
+int g_fsrVersion = static_cast<int>(RuntimeConfigFile::FsrVersion());
 int g_dlssMode = static_cast<int>(RuntimeConfigFile::DlssModeIndex(RuntimeConfigFile::DlssMode()));
 float g_dlssSharpness = static_cast<float>(RuntimeConfigFile::DlssSharpness());
 bool g_reflex = RuntimeConfigFile::Get().reflex.value_or(true);
@@ -417,6 +418,7 @@ void ApplyUpscaler() {
     ApplyFrameRate(g_frameInterpolationMode);
     aurora_set_reflex(FrameGenerationRequested() || g_reflex);
     aurora_set_dlss_motion_vectors(g_dlssMotion);
+    aurora_set_fsr_version(g_fsrVersion);
     AuroraUpscaler mode = AURORA_UPSCALER_OFF;
     if (dlss) mode = AURORA_UPSCALER_DLSS;
     // Temporal FSR at Native quality is AMD's native anti-aliasing (render size = window size).
@@ -430,6 +432,7 @@ void PersistUpscaler() {
     RuntimeConfigFile::SetUpscaler(kUpscalerConfigNames[static_cast<size_t>(g_upscaler)]);
     RuntimeConfigFile::SetFsrQuality(RuntimeConfigFile::kFsrQualities[static_cast<size_t>(g_fsrQuality)].name);
     RuntimeConfigFile::SetFsrSharpness(static_cast<uint32_t>(std::lround(g_fsrSharpness)));
+    RuntimeConfigFile::SetFsrVersion(static_cast<uint32_t>(g_fsrVersion));
     RuntimeConfigFile::SetDlssMode(RuntimeConfigFile::kDlssModes[static_cast<size_t>(g_dlssMode)].name);
     RuntimeConfigFile::SetDlssSharpness(static_cast<uint32_t>(std::lround(g_dlssSharpness)));
     RuntimeConfigFile::SetFrameGeneration(g_frameGeneration);
@@ -441,6 +444,7 @@ void ResetUpscaler() {
     g_upscaler = 0;
     g_fsrQuality = kDefaultFsrQualityIndex;
     g_fsrSharpness = static_cast<float>(RuntimeConfigFile::kDefaultFsrSharpness);
+    g_fsrVersion = 4;
     g_dlssMode = static_cast<int>(RuntimeConfigFile::kDefaultDlssModeIndex);
     g_dlssSharpness = static_cast<float>(RuntimeConfigFile::kDefaultDlssSharpness);
     // Frame generation and Reflex are Graphics-page rows; ResetGraphicsPage owns them.
@@ -490,6 +494,7 @@ struct GraphicsState {
     int upscaler = g_upscaler;
     int fsrQuality = g_fsrQuality;
     float fsrSharpness = g_fsrSharpness;
+    int fsrVersion = g_fsrVersion;
     int dlssMode = g_dlssMode;
     float dlssSharpness = g_dlssSharpness;
     bool frameGeneration = g_frameGeneration;
@@ -543,6 +548,7 @@ GraphicsState CurrentGraphicsState() {
         .upscaler = g_upscaler,
         .fsrQuality = g_fsrQuality,
         .fsrSharpness = g_fsrSharpness,
+        .fsrVersion = g_fsrVersion,
         .dlssMode = g_dlssMode,
         .dlssSharpness = g_dlssSharpness,
         .frameGeneration = g_frameGeneration,
@@ -681,6 +687,7 @@ void ApplyGraphicsLive(GraphicsState next) {
     g_upscaler = next.upscaler;
     g_fsrQuality = next.fsrQuality;
     g_fsrSharpness = next.fsrSharpness;
+    g_fsrVersion = next.fsrVersion;
     g_dlssMode = next.dlssMode;
     g_dlssSharpness = next.dlssSharpness;
     g_frameGeneration = next.frameGeneration;
@@ -714,6 +721,7 @@ void PersistGraphics(const GraphicsState& state) {
     RuntimeConfigFile::SetUpscaler(kUpscalerConfigNames[static_cast<size_t>(state.upscaler)]);
     RuntimeConfigFile::SetFsrQuality(RuntimeConfigFile::kFsrQualities[static_cast<size_t>(state.fsrQuality)].name);
     RuntimeConfigFile::SetFsrSharpness(static_cast<uint32_t>(std::lround(state.fsrSharpness)));
+    RuntimeConfigFile::SetFsrVersion(static_cast<uint32_t>(state.fsrVersion));
     RuntimeConfigFile::SetDlssMode(RuntimeConfigFile::kDlssModes[static_cast<size_t>(state.dlssMode)].name);
     RuntimeConfigFile::SetDlssSharpness(static_cast<uint32_t>(std::lround(state.dlssSharpness)));
     RuntimeConfigFile::SetFrameGeneration(state.frameGeneration);
@@ -801,6 +809,7 @@ bool GraphicsDraftDirty() {
              g_graphicsDraft.upscaler == g_upscaler &&
              g_graphicsDraft.fsrQuality == g_fsrQuality &&
              std::fabs(g_graphicsDraft.fsrSharpness - g_fsrSharpness) < 1e-4f &&
+             g_graphicsDraft.fsrVersion == g_fsrVersion &&
              g_graphicsDraft.dlssMode == g_dlssMode &&
              std::fabs(g_graphicsDraft.dlssSharpness - g_dlssSharpness) < 1e-4f &&
              g_graphicsDraft.frameGeneration == g_frameGeneration &&
@@ -1558,6 +1567,14 @@ void BuildUpscalingSection(ListView& v) {
             return labels;
         }();
         const bool temporal = g_graphicsDraft.upscaler == kUpscalerTemporal;
+        if (temporal && aurora_fsr4_available()) {
+            constexpr std::array<const char*, 2> versions = {"FSR 3.1", "FSR 4"};
+            int version = g_graphicsDraft.fsrVersion == 3 ? 0 : 1;
+            if (v.Choice("FSR version", &version, versions.data(), static_cast<int>(versions.size()), 1,
+                         "FSR 4 reconstructs the picture with a neural network. It is sharper and calmer than FSR 3.1 and takes more GPU time.") & kChanged) {
+                g_graphicsDraft.fsrVersion = version == 0 ? 3 : 4;
+            }
+        }
         if (v.Choice("FSR quality", &quality, temporal ? temporalLabels.data() : kFsrQualityLabels.data(), static_cast<int>(kFsrQualityLabels.size()),
                      kDefaultFsrQualityIndex,
                      "Ratio between output and internal resolution (per axis). Ultra Quality renders 77% of the window size, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33%. Native turns FSR 1 off; with temporal FSR it is Native AA, AMD's equivalent of DLAA.") & kChanged) {

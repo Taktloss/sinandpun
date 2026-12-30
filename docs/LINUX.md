@@ -40,19 +40,27 @@ Without `--game` a setup window asks for the disc image; an encrypted ISO or WBF
 
 `SIN_PERF_LOG=1` logs frame rate, frame times, CPU use and memory once per second.
 
-## AMD FSR 3.1
+## AMD FSR 3.1 and 4
 
-Settings > Enhancements > Upscaler > "AMD FSR 3.1 (temporal)", or `upscaler = "fsr3"` in `Config.toml`. It works on any GPU
+Settings > Enhancements > Upscaler > "AMD FSR 3.1 / 4 (temporal)", or `upscaler = "fsr3"` in `Config.toml`. It works on any GPU
 with Vulkan 1.2, shared memory and sync file support. Otherwise, or without `libsin_fsr3.so` beside the game, FSR 1 runs.
 
 - `tools/fetch_fsr_linux.sh` stages the sources in `third_party/amd/fsr3` (git ignores them): AMD's FidelityFX SDK v1.1.4,
   the last one with a Vulkan backend, and [xplane-fsr3](https://github.com/JonathanOrr/xplane-fsr3), which ports its
   upscaler to Linux and adds the 3.1.5 fixes. Both are MIT licensed. The build script calls it; `FSR3=0` leaves FSR 3.1 out.
+- FSR 4 is optional: build with `FSR4=1`. `tools/fetch_fsr4_linux.sh` then stages
+  [fsr4up-vk](https://github.com/auz466/fsr4up-vk) (MIT) and AMD's `amd_fidelityfx_upscaler_vk.dll` (36 MB) in
+  `third_party/amd/fsr4`. The build takes the shaders and the network out of the DLL; the DLL itself never runs. The result,
+  `libsin_fsr4.so`, contains AMD's data: pass it on only with `THIRD_PARTY_NOTICES.md` of fsr4up-vk.
+- With `libsin_fsr4.so` beside the game, FSR 4 runs where the GPU supports it, otherwise FSR 3.1. "FSR version" in the menu or
+  `fsr_version = 3` keeps FSR 3.1.
 - `aurora-main/lib/webgpu/fsr_vulkan.cpp` takes the place of `dlss.cpp` and works the same way: jitter, depth and motion
   vectors come from the renderer, and the upscaler runs on a second Vulkan device on the same GPU. The two devices share the
-  images (opaque file descriptors) and wait for each other on the GPU (sync file descriptors).
-- `aurora-main/extern/fsr_vulkan` builds the library. The interface is `upscaler_module.h`.
-- `AURORA_FSR_TIMING=1` logs the GPU time of the upscaler.
+  images (opaque file descriptors) and wait for each other on the GPU (sync file descriptors). Motion is the velocity of the
+  game's geometry; estimating it from the images, as the Direct3D 12 path does for FSR, cost a quarter of the speed in 4K.
+- `aurora-main/extern/fsr_vulkan` builds the libraries. The interface is `upscaler_module.h`.
+- `AURORA_FSR_TIMING=1` logs the GPU time of the upscaler. Measured on an RX 9070 XT, quality mode: FSR 3.1 0.4 ms in 1080p
+  and 0.8 to 1.6 ms in 4K, FSR 4 0.8 ms and 2.7 ms.
 
 ## European release
 
@@ -83,11 +91,14 @@ Fedora-based system (Nobara 44), AMD Radeon RX 9070 XT with RADV, December 2026,
 - menu settings, including the screen style, are still set after a restart
 - clean exit on SIGINT and SIGTERM
 - FSR 3.1 in both releases: stage 3 in 1080p, also 4K and native anti-aliasing (US), switching in the menu, FSR 1 without the library
+- FSR 4 in both releases: stage 3 in 1080p; in the US release also 4K, native anti-aliasing, ultra performance, 4K at 120 fps
+  with interpolated frames, switching in the menu, FSR 3.1 when FSR 4 cannot start
 
 ## Not checked yet
 
 - a complete playthrough
 - sound by ear, other controllers, a real Wii Remote, gyro aiming
+- FSR 4 on older AMD cards: its network for them was only forced on the RX 9070 XT (1.7 ms in 1080p)
 - Nvidia and Intel graphics, fullscreen and resizing on a real X11 or Wayland desktop
 
 DLSS needs Direct3D 12, so it does not run in this build. FSR 1 runs instead.

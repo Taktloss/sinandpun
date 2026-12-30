@@ -54,6 +54,9 @@ Status status();
 bool ready() noexcept;
 bool probing() noexcept;
 bool fsr_ready() noexcept;
+// Linux: which temporal FSR runs. 0 = the newest the GPU supports, 3 = FSR 3.1, 4 = FSR 4.
+void set_fsr_version(int major) noexcept;
+bool fsr4_available() noexcept;
 // Releases Streamline and the second device. Call before the Dawn device is destroyed.
 void shutdown() noexcept;
 

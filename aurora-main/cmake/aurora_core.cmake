@@ -119,6 +119,7 @@ if (AURORA_ENABLE_GX)
     set(AURORA_STREAMLINE_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/../../third_party/nvidia/streamline/include" CACHE PATH
             "Streamline SDK headers for the DLSS backend")
     set(SIN_FSR3_DIR "${CMAKE_CURRENT_LIST_DIR}/../../third_party/amd/fsr3" CACHE PATH "FSR 3.1 sources for Linux")
+    set(SIN_FSR4_DIR "" CACHE PATH "FSR 4 sources and AMD's DLL for Linux")
     set(FSR_KIT "${CMAKE_CURRENT_LIST_DIR}/../../third_party/amd/FidelityFX-SDK/Kits/FidelityFX")
     if (WIN32 AND EXISTS "${AURORA_STREAMLINE_INCLUDE}/sl.h")
         if (NOT EXISTS "${FSR_KIT}/api/include/ffx_api_loader.h")
@@ -126,8 +127,9 @@ if (AURORA_ENABLE_GX)
         endif ()
         target_sources(aurora_core PRIVATE lib/webgpu/dlss.cpp lib/webgpu/motion_flow.cpp)
         target_include_directories(aurora_core SYSTEM PRIVATE "${AURORA_STREAMLINE_INCLUDE}" "${FSR_KIT}/api/include" "${FSR_KIT}/upscalers/include")
-    elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DAWN_ENABLE_VULKAN AND EXISTS "${SIN_FSR3_DIR}/ready")
-        # AMD FSR 3.1 through Vulkan (docs/LINUX.md, tools/fetch_fsr_linux.sh); the upscaler is a separate library.
+    elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DAWN_ENABLE_VULKAN AND
+            (EXISTS "${SIN_FSR3_DIR}/ready" OR EXISTS "${SIN_FSR4_DIR}/ready"))
+        # AMD FSR 3.1 and 4 through Vulkan (docs/LINUX.md, tools/fetch_fsr*_linux.sh); the upscalers are separate libraries.
         target_sources(aurora_core PRIVATE lib/webgpu/fsr_vulkan.cpp lib/webgpu/motion_flow.cpp)
         add_subdirectory(extern/fsr_vulkan)
     else ()
