@@ -39,20 +39,22 @@ builds=()
 step() { printf '\n== %s\n' "$*"; }
 
 step 'Prepare'
+# Only copy what is newer (-u): FSR's shader compiler gives another order each time, and a changed package makes players compile again.
 mkdir -p "$work/codecs/include" "$work/codecs/lib" "$work/vulkan" "$work/bin"
-cp -r /usr/include/{bzlib.h,lzma.h,lzma,openssl} "$work/codecs/include/"
-cp build/_deps/zstd-src/lib/{zstd,zstd_errors,zdict}.h "$work/codecs/include/"
-cp -r /usr/include/{vulkan,vk_video} "$work/vulkan/"
-: > "$work/vulkan/libvulkan.so"   # the game opens the driver at run time; only CMake asks for this file
-container bash -c "cd /usr/lib/x86_64-linux-gnu && cp -L libbz2.so.1.0 $work/codecs/lib/libbz2.so && \
-    cp -L liblzma.so.5 $work/codecs/lib/liblzma.so && cp -L libcrypto.so.3 $work/codecs/lib/libcrypto.so && \
-    cp -L libzstd.so.1 $work/codecs/lib/libzstd.so"
+cp -ru /usr/include/{bzlib.h,lzma.h,lzma,openssl} "$work/codecs/include/"
+cp -u build/_deps/zstd-src/lib/{zstd,zstd_errors,zdict}.h "$work/codecs/include/"
+cp -ru /usr/include/{vulkan,vk_video} "$work/vulkan/"
+[[ -e $work/vulkan/libvulkan.so ]] || : > "$work/vulkan/libvulkan.so"   # the game opens the driver at run time; only CMake asks for this file
+container bash -c "cd /usr/lib/x86_64-linux-gnu && cp -uL libbz2.so.1.0 $work/codecs/lib/libbz2.so && \
+    cp -uL liblzma.so.5 $work/codecs/lib/liblzma.so && cp -uL libcrypto.so.3 $work/codecs/lib/libcrypto.so && \
+    cp -uL libzstd.so.1 $work/codecs/lib/libzstd.so"
 # glslang of this computer with its own libraries; it only turns FSR's shaders into SPIR-V while building
 mkdir -p "$work/bin/lib"
 glslang=$(readlink -f "$(command -v glslangValidator)")
-cp "$glslang" "$work/bin/lib/glslang"
-ldd "$glslang" | grep -oE '/[^ ]+\.so[^ ]*' | xargs -I{} cp -L {} "$work/bin/lib/"
-printf '#!/bin/sh\nexec "%s/ld-linux-x86-64.so.2" --library-path "%s" "%s/glslang" "$@"\n' "$work/bin/lib"{,,} > "$work/bin/glslangValidator"
+cp -u "$glslang" "$work/bin/lib/glslang"
+ldd "$glslang" | grep -oE '/[^ ]+\.so[^ ]*' | xargs -I{} cp -uL {} "$work/bin/lib/"
+printf '#!/bin/sh\nexec "%s/ld-linux-x86-64.so.2" --library-path "%s" "%s/glslang" "$@"\n' "$work/bin/lib"{,,} > "$work/bin/new"
+cmp -s "$work/bin/new" "$work/bin/glslangValidator" || cp "$work/bin/new" "$work/bin/glslangValidator"
 chmod +x "$work/bin/glslangValidator"
 for release in us eu; do
     mkdir -p "$work/$release/deps"
@@ -89,7 +91,7 @@ for release in R2VE01 R2VP01; do
     mkdir -p "$copy"
     rsync -a --delete --exclude bin --exclude obj "$src/translator/" "$copy/"
     dotnet publish "$copy/src/Translator.Cli/Translator.Cli.csproj" -c Release -r linux-x64 --self-contained \
-        -p:InvariantGlobalization=true -p:DebugType=none "-p:PathMap=$copy=translator" -o "$work/translator/$release" --nologo -v quiet &
+        -p:InvariantGlobalization=true -p:DebugType=none -p:IncludeSourceRevisionInInformationalVersion=false "-p:PathMap=$copy=translator" -o "$work/translator/$release" --nologo -v quiet &
     builds+=($!)
 done
 for build in "${builds[@]}"; do wait "$build"; done

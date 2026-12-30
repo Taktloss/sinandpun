@@ -258,6 +258,7 @@ struct App {
     std::array<std::string, kReleases.size()> state;   // "", "ready", "rebuild" or "unfinished"
     std::vector<Entry> entries;
     int marked = 0, play = -1;
+    Uint64 opened = 0;      // when the window appeared
     Uint64 countdown = 0;   // the only game starts by itself at this time
     Uint64 started = 0;
     bool quit = false, moved = false, clicked = false, pressed = false, asking = false, makingFsr4 = false;
@@ -431,7 +432,8 @@ struct App {
         case SDL_EVENT_MOUSE_MOTION: {
             const float density = SDL_GetWindowPixelDensity(window);
             const ImVec2 at(event.motion.x * density, event.motion.y * density);
-            // A resting mouse must not take the mark back; windows also report a first position when they open.
+            // A resting mouse must not take the mark back; windows also report positions when they open (gamescope two of them).
+            if (SDL_GetTicks() < opened + 1000) { mouse = at; break; }
             if (mouse.x >= 0 && (std::abs(at.x - mouse.x) > 2 || std::abs(at.y - mouse.y) > 2)) touched(Device::Mouse), moved = true;
             if (mouse.x < 0 || moved) mouse = at;
             break;
@@ -674,6 +676,7 @@ int main(int argc, char** argv) {
     ImGui_ImplSDL3_InitForSDLRenderer(app.window, app.renderer);
     ImGui_ImplSDLRenderer3_Init(app.renderer);
 
+    app.opened = SDL_GetTicks();
     app.Home();
     std::error_code error;
     const fs::path dll = app.data / "amd_fidelityfx_upscaler_vk.dll";
