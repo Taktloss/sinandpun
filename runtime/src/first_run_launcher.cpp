@@ -8,6 +8,7 @@
 #include "guest_abi/guest_region.h"
 #include "runtime_config.h"
 
+#include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_video.h>
 #include <aurora/aurora.h>
 #include <aurora/event.h>
@@ -55,7 +56,7 @@ bool LooksLikeAnyRegionRoot(const fs::path& root) {
 }
 
 bool LooksLikeGameRoot(const fs::path& root) {
-    // Only the USA release (R2VE01) is supported.
+    // Only the release this build was translated from is supported.
     return LooksLikeAnyRegionRoot(root) && RuntimeConfigFile::DiscGameId(root) == GuestRegion::CurrentFacts().gameId;
 }
 
@@ -83,7 +84,7 @@ bool GameDataAvailable() {
     return false;
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
 bool Run(PrepareFolder) { return false; }
 #else
 
@@ -130,6 +131,7 @@ struct Launcher {
     fs::path dropped;
 };
 
+#ifdef _WIN32
 HWND WindowHandle() {
     SDL_Window* window = aurora_get_window();
     if (!window) return nullptr;
@@ -187,11 +189,68 @@ void PickInput(Launcher& launcher, HWND owner, Picker picker) {
     });
 }
 
+void OpenPicker(Launcher& launcher, Picker picker) { PickInput(launcher, WindowHandle(), picker); }
+void PollPicker(Launcher&) {}
+#else
+// SDL shows the desktop's own dialog (portal or zenity). Its callback may run on another thread and, if the window
+// closes first, after Run() returned, so it only touches this static mailbox; the frame loop collects the result.
+enum class Picker { Disc, Folder, Key };
+struct PickerMailbox {
+    std::mutex lock;
+    bool ready = false;
+    std::string path, error;
+};
+PickerMailbox g_pickerMailbox;
+Picker g_picker = Picker::Disc;
+
+void SDLCALL OnPicked(void*, const char* const* files, int) {
+    std::lock_guard<std::mutex> guard(g_pickerMailbox.lock);
+    g_pickerMailbox.path = files && files[0] ? files[0] : "";
+    g_pickerMailbox.error = files ? "" : SDL_GetError();
+    g_pickerMailbox.ready = true;
+}
+
+void OpenPicker(Launcher& launcher, Picker picker) {
+    static constexpr SDL_DialogFileFilter kDiscFilters[] = {
+        {"Wii disc images", "iso;wbfs;rvz;wia;chd;ciso;cso;gcz;gcm;cue;bin;img;nkit;wdf;wbf1;001"}, {"All files", "*"}};
+    static constexpr SDL_DialogFileFilter kKeyFilters[] = {
+        {"Wii key files", "bin;key;keys;hex;txt;dat;json;ini;cfg;xml;csv;h;7z;zip;rar;gz;xz;bz2;zst;tar;rvz;wia"}, {"All files", "*"}};
+    launcher.dialogState = 1;
+    g_picker = picker;
+    SDL_Window* window = aurora_get_window();
+    if (picker == Picker::Folder) SDL_ShowOpenFolderDialog(OnPicked, nullptr, window, nullptr, false);
+    else SDL_ShowOpenFileDialog(OnPicked, nullptr, window, picker == Picker::Disc ? kDiscFilters : kKeyFilters, 2, nullptr, false);
+}
+
+void PollPicker(Launcher& launcher) {
+    std::lock_guard<std::mutex> guard(g_pickerMailbox.lock);
+    if (!g_pickerMailbox.ready) return;
+    g_pickerMailbox.ready = false;
+    if (!g_pickerMailbox.error.empty()) {
+        std::lock_guard<std::mutex> errorGuard(launcher.lock);
+        launcher.error = "The file dialog could not be opened (" + g_pickerMailbox.error + "). Drop the file onto this window instead.";
+        launcher.phase = Phase::Failed;
+    }
+    const fs::path path = RuntimeConfigFile::PathFromUtf8(g_pickerMailbox.path);
+    if (g_picker == Picker::Key) {
+        launcher.pickedKeys = path;
+        if (!path.empty()) launcher.picked = launcher.currentImage;
+    } else {
+        launcher.picked = path;
+    }
+    launcher.dialogState = 2;
+}
+#endif
+
 void JoinFinished(std::thread& t) {
     if (t.joinable()) t.join();
 }
 
 fs::path ExecutableDirectory() {
+#ifndef _WIN32
+    std::error_code ec;
+    return fs::read_symlink("/proc/self/exe", ec).parent_path();
+#else
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {
         const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
@@ -199,6 +258,7 @@ fs::path ExecutableDirectory() {
         if (n < buffer.size()) return fs::path(buffer.substr(0, n)).parent_path();
         buffer.resize(buffer.size() * 2);
     }
+#endif
 }
 
 // Looks for the game next to the executable, in rom/roms/games folders beside it
@@ -226,7 +286,11 @@ std::vector<FoundGame> FindGames() {
     }
     std::error_code ec;
     addWithSubfolders(fs::current_path(ec));
+#ifdef _WIN32
     if (const wchar_t* profile = _wgetenv(L"USERPROFILE")) addDir(fs::path(profile) / "Downloads");
+#else
+    if (const char* home = std::getenv("HOME")) addDir(fs::path(home) / "Downloads");
+#endif
 
     std::vector<FoundGame> games;
     unsigned probed = 0;
@@ -431,6 +495,7 @@ bool Run(PrepareFolder prepareFolder) {
         }
 
         // ---- state transitions
+        PollPicker(l);
         if (l.dialogState.load() == 2) {
             JoinFinished(l.dialogThread);
             l.dialogState = 0;
@@ -576,7 +641,7 @@ bool Run(PrepareFolder prepareFolder) {
                     l.pickedKeys.clear();
                     l.dialogState = 2;
                 } else {
-                    PickInput(l, WindowHandle(), activated == discButton ? Picker::Disc : Picker::Folder);
+                    OpenPicker(l, activated == discButton ? Picker::Disc : Picker::Folder);
                 }
             }
         } else if (l.phase == Phase::NeedKey) {
@@ -599,7 +664,7 @@ bool Run(PrepareFolder prepareFolder) {
                     l.phase = Phase::Idle;
                     l.focus = 0;
                 } else {
-                    PickInput(l, WindowHandle(), Picker::Key);
+                    OpenPicker(l, Picker::Key);
                 }
             }
         } else if (l.phase == Phase::Importing) {
@@ -661,6 +726,6 @@ bool Run(PrepareFolder prepareFolder) {
     return true;
 }
 
-#endif  // _WIN32
+#endif  // _WIN32 || __linux__
 
 }  // namespace first_run_launcher

@@ -25,6 +25,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_timer.h>
@@ -2011,6 +2012,21 @@ void OpenUserDataFolder() {
     const std::wstring folder = RuntimeConfigFile::ApplicationDataDirectory().wstring();
     ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
+#elif defined(__linux__)
+void OpenUserDataFolder() {
+    // file:// URL: everything outside the unreserved set is percent-encoded byte by byte.
+    std::string url = "file://";
+    for (const unsigned char c : RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ApplicationDataDirectory())) {
+        if (std::isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') {
+            url += static_cast<char>(c);
+        } else {
+            char escaped[4];
+            std::snprintf(escaped, sizeof escaped, "%%%02X", c);
+            url += escaped;
+        }
+    }
+    SDL_OpenURL(url.c_str());
+}
 #endif
 
 void BuildSystemPage(ListView& v) {
@@ -2022,7 +2038,7 @@ void BuildSystemPage(ListView& v) {
     v.Info("Save data (NAND)", nand.empty() ? "default, under the user data folder" : nand, game_ui::kTextNormal, true);
     const std::string dvd = RuntimeConfigFile::DvdRoot();
     v.Info("Game files", dvd.empty() ? "not set (paths.dvd_root in Config.toml)" : dvd, dvd.empty() ? game_ui::kWarn : game_ui::kTextNormal, true);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (v.Action("User data folder", "Open", "Opens the folder that holds Config.toml and the save data.")) {
         OpenUserDataFolder();
     }

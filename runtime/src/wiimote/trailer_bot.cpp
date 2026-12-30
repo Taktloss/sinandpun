@@ -37,12 +37,24 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 bool SinCoopLastActors(uint32_t& lead, uint32_t& partner);  // hle/sin_coop.cpp
 
 namespace TrailerBot {
 namespace {
+
+unsigned long HostThreadId() {
+#if defined(_WIN32)
+    return GetCurrentThreadId();
+#elif defined(__linux__)
+    return static_cast<unsigned long>(::gettid());
+#else
+    return 0;
+#endif
+}
 
 using Clock = std::chrono::steady_clock;
 
@@ -462,7 +474,7 @@ bool Sample(int port, Output& out) {
     if (trace) {
         std::fprintf(trace, "f=%llu s=%lld p=%d tid=%lu u=%.4f v=%.4f a=%d b=%d c=%d z=%d lx=%.3f ly=%.3f n=%zu act=%.3f,%.3f\n",
                      static_cast<unsigned long long>(frame), static_cast<long long>(start), port,
-                     static_cast<unsigned long>(GetCurrentThreadId()), out.u, out.v, out.a, out.b, out.c, out.z, out.lx,
+                     HostThreadId(), out.u, out.v, out.a, out.b, out.c, out.z, out.lx,
                      out.ly, g_targets.size(), g_actorPos[port][0], g_actorPos[port][1]);
         if ((frame & 63) == 0) std::fflush(trace);
     }

@@ -72,6 +72,7 @@
 #include "aurora_events.h"
 #include "wiimote_host.h"
 #include "steam_input_layout.h"
+#include "disc_import.h"
 #include "first_run_launcher.h"
 #include "fiber_manager.h"
 #include "gx_worker.h"
@@ -1551,7 +1552,7 @@ int PrepareForRecompLauncher(const RecompLauncher::Arguments& args) {
 
     if (!std::filesystem::is_regular_file(absoluteGamePath, ec) ||
         !DiscImport::IsSupportedDiscExtension(absoluteGamePath)) {
-        std::cerr << "[prepare] Select a supported R2VE01 .iso (incl. NKit), .wbfs, .rvz, .wia, .chd, .ciso, .gcz, .wdf, .gcm, .bin or .cue disc, "
+        std::cerr << "[prepare] Select a supported " << DiscImport::kGameId << " .iso (incl. NKit), .wbfs, .rvz, .wia, .chd, .ciso, .gcz, .wdf, .gcm, .bin or .cue disc, "
                      "or an extracted folder containing sys/ and files/.\n";
         return EXIT_FAILURE;
     }

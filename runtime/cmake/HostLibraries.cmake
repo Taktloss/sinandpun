@@ -16,6 +16,25 @@ if(MKW_PLATFORM_LINUX OR MKW_PLATFORM_MACOS_X86_64)
     set_target_properties(mkw_libco PROPERTIES UNITY_BUILD OFF)
 endif()
 
+# Disc importer (runtime/src/disc_import.cpp): container codecs plus libcrypto for the Wii partition's AES and SHA-1.
+# Windows links static codecs from SIN_CODEC_PREFIX and uses the system's CNG instead.
+if(MKW_PLATFORM_LINUX)
+    find_package(ZLIB REQUIRED)
+    find_package(BZip2 REQUIRED)
+    find_package(LibLZMA REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    find_library(SIN_ZSTD_LIBRARY zstd REQUIRED)
+    set(SIN_DISC_LIBRARIES ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA OpenSSL::Crypto "${SIN_ZSTD_LIBRARY}")
+
+    # The translator needs an extracted disc before the game itself can be built, so the importer is also a tool.
+    add_executable(sin_disc_extract EXCLUDE_FROM_ALL
+        "${MKW_HOST_RUNTIME_DIR}/tools/disc_extract.cpp" "${MKW_HOST_RUNTIME_DIR}/src/disc_import.cpp")
+    target_include_directories(sin_disc_extract PRIVATE "${MKW_HOST_RUNTIME_DIR}/include" "${MKW_HOST_RUNTIME_DIR}/src")
+    target_compile_features(sin_disc_extract PRIVATE cxx_std_20)
+    set_target_properties(sin_disc_extract PROPERTIES UNITY_BUILD OFF)
+    target_link_libraries(sin_disc_extract PRIVATE ${SIN_DISC_LIBRARIES} ${CMAKE_DL_LIBS})
+endif()
+
 # This deliberately small library contains host services that are safe to
 # validate before guest memory and fiber work makes a full runtime build viable.
 add_library(mkw_platform STATIC "${MKW_HOST_RUNTIME_DIR}/src/platform/host_platform.cpp")

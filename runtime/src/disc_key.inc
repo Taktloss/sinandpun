@@ -391,10 +391,25 @@ std::string Inspect7z(const fs::path& path) {
     return {};
 }
 
+// The libarchive reader is resolved at run time: Windows ships it for tar, Linux distributions as libarchive.so.13.
+#ifdef _WIN32
+using ArchiveLibrary = HMODULE;
+ArchiveLibrary OpenArchiveLibrary() { return LoadLibraryExW(L"archiveint.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); }
+void CloseArchiveLibrary(ArchiveLibrary library) { FreeLibrary(library); }
+void* FindArchiveSymbol(ArchiveLibrary library, const char* name) { return reinterpret_cast<void*>(GetProcAddress(library, name)); }
+constexpr const char* kArchiveOpenName = "archive_read_open_filename_w";
+#else
+using ArchiveLibrary = void*;
+ArchiveLibrary OpenArchiveLibrary() { return dlopen("libarchive.so.13", RTLD_NOW | RTLD_LOCAL); }
+void CloseArchiveLibrary(ArchiveLibrary library) { dlclose(library); }
+void* FindArchiveSymbol(ArchiveLibrary library, const char* name) { return dlsym(library, name); }
+constexpr const char* kArchiveOpenName = "archive_read_open_filename";
+#endif
+
 template<class Function>
-Function ArchiveSymbol(HMODULE library, const char* name, bool required = true) {
-    auto symbol = GetProcAddress(library, name);
-    if (!symbol && required) throw ImportError("This Windows version cannot read archives. Extract the key file and select it directly.");
+Function ArchiveSymbol(ArchiveLibrary library, const char* name, bool required = true) {
+    void* symbol = FindArchiveSymbol(library, name);
+    if (!symbol && required) throw ImportError("This system cannot read archives. Extract the key file and select it directly.");
     return reinterpret_cast<Function>(symbol);
 }
 
@@ -404,15 +419,14 @@ std::string ScanArchiveKeys(const fs::path& path, KeyMatcher& matcher, KeyReport
         const std::string problem = Inspect7z(path);
         if (!problem.empty()) return problem;
     }
-    std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> library(
-        LoadLibraryExW(L"archiveint.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), FreeLibrary);
-    if (!library) return "archive could not be opened (the Windows archive reader is unavailable); extract it first";
+    std::unique_ptr<std::remove_pointer_t<ArchiveLibrary>, decltype(&CloseArchiveLibrary)> library(OpenArchiveLibrary(), CloseArchiveLibrary);
+    if (!library) return "archive could not be opened (libarchive is unavailable); extract it first";
     auto create = ArchiveSymbol<void*(*)()>(library.get(), "archive_read_new");
     auto release = ArchiveSymbol<int(*)(void*)>(library.get(), "archive_read_free");
     auto all = ArchiveSymbol<int(*)(void*)>(library.get(), "archive_read_support_format_all", false);
     auto filters = ArchiveSymbol<int(*)(void*)>(library.get(), "archive_read_support_filter_all", false);
     auto sevenZip = ArchiveSymbol<int(*)(void*)>(library.get(), "archive_read_support_format_7zip");
-    auto open = ArchiveSymbol<int(*)(void*, const wchar_t*, size_t)>(library.get(), "archive_read_open_filename_w");
+    auto open = ArchiveSymbol<int(*)(void*, const fs::path::value_type*, size_t)>(library.get(), kArchiveOpenName);
     auto next = ArchiveSymbol<int(*)(void*, void**)>(library.get(), "archive_read_next_header");
     auto type = ArchiveSymbol<unsigned short(*)(void*)>(library.get(), "archive_entry_filetype");
     auto size = ArchiveSymbol<int64_t(*)(void*)>(library.get(), "archive_entry_size");
@@ -527,6 +541,10 @@ std::string ScanKeyFile(const fs::path& path, KeyMatcher& matcher, KeyReport& re
 }
 
 fs::path ExecutableDirectory() {
+#ifndef _WIN32
+    std::error_code ec;
+    return fs::read_symlink("/proc/self/exe", ec).parent_path();
+#else
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {
         const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
@@ -534,6 +552,7 @@ fs::path ExecutableDirectory() {
         if (n < buffer.size()) return fs::path(buffer.substr(0, n)).parent_path();
         buffer.resize(buffer.size() * 2);
     }
+#endif
 }
 
 // Files near the disc image (and next to the executable) that may hold a key.
@@ -598,7 +617,7 @@ std::string KeyFailureMessage(const std::vector<std::pair<fs::path, std::string>
         }
         message += "\n- " + path.filename().string() + ": " + note;
     }
-    message += "\nSelect BootMii keys.bin, otp.bin, a 16-byte common key, or any text file containing the Wii common key or the R2VE01 title key."
+    message += "\nSelect BootMii keys.bin, otp.bin, a 16-byte common key, or any text file containing the Wii common key or the " + std::string(kGameId) + " title key."
                " An RVZ of this disc also works: it needs no key.";
     (void)report;
     return message;

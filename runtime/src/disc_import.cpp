@@ -12,8 +12,9 @@
 #include "module_file.h"
 #include "disc_import.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -22,6 +23,15 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <openssl/evp.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
 #include <bzlib.h>
 #include <lzma.h>
 #include <zlib.h>
@@ -32,6 +42,7 @@
 #include <chrono>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <string_view>
 #include <cstring>
@@ -77,6 +88,42 @@ constexpr uint64_t kSpaceMargin = 64ull << 20;
 constexpr uint64_t kModuleProgressWeight = 16ull << 20;
 
 
+#ifndef _WIN32
+// Same contract as the Windows call: the wipe must survive dead-store elimination.
+void SecureZeroMemory(void* data, size_t size) { explicit_bzero(data, size); }
+
+// ---- OpenSSL (libcrypto) -----------------------------------------------------------------------------------
+
+class AesCbcDecryptor {
+public:
+    explicit AesCbcDecryptor(const uint8_t key[16]) : m_ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free) {
+        if (!m_ctx || EVP_DecryptInit_ex(m_ctx.get(), EVP_aes_128_cbc(), nullptr, key, nullptr) != 1 ||
+            EVP_CIPHER_CTX_set_padding(m_ctx.get(), 0) != 1) {
+            throw ImportError("OpenSSL (AES) is unavailable.");
+        }
+    }
+
+    void Decrypt(const uint8_t iv[16], const uint8_t* in, uint8_t* out, size_t size) const {
+        int written = 0, tail = 0;
+        if (EVP_DecryptInit_ex(m_ctx.get(), nullptr, nullptr, nullptr, iv) != 1 ||
+            EVP_DecryptUpdate(m_ctx.get(), out, &written, in, static_cast<int>(size)) != 1 ||
+            EVP_DecryptFinal_ex(m_ctx.get(), out + written, &tail) != 1 || static_cast<size_t>(written + tail) != size) {
+            throw ImportError("AES decryption failed.");
+        }
+    }
+
+private:
+    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> m_ctx;
+};
+
+class Sha1 {
+public:
+    void Digest(const uint8_t* data, size_t size, uint8_t out[20]) const {
+        unsigned length = 0;
+        if (EVP_Digest(data, size, out, &length, EVP_sha1(), nullptr) != 1 || length != 20) throw ImportError("SHA-1 failed.");
+    }
+};
+#else
 // ---- CNG (bcrypt.dll, resolved at run time so the build needs no extra import library) -----------------------
 
 struct Cng {
@@ -181,6 +228,69 @@ private:
     const Cng& m_cng;
     BCRYPT_ALG_HANDLE m_alg = nullptr;
 };
+#endif
+
+// Exclusive lock on the import target. The lock file disappears with its owner.
+class ImportLock {
+public:
+    ImportLock() = default;
+    ImportLock(const ImportLock&) = delete;
+    ImportLock& operator=(const ImportLock&) = delete;
+#ifdef _WIN32
+    ~ImportLock() {
+        if (m_handle != INVALID_HANDLE_VALUE) CloseHandle(m_handle);
+    }
+    void Acquire(const fs::path& path) {
+        m_handle = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (m_handle != INVALID_HANDLE_VALUE) return;
+        const DWORD failure = GetLastError();
+        if (failure == ERROR_SHARING_VIOLATION) throw ImportError("Another import is using this game folder.");
+        throw fs::filesystem_error("Could not lock game folder", path, std::error_code(failure, std::system_category()));
+    }
+
+private:
+    HANDLE m_handle = INVALID_HANDLE_VALUE;
+#else
+    ~ImportLock() {
+        if (m_fd < 0) return;
+        ::unlink(m_path.c_str());
+        ::close(m_fd);
+    }
+    void Acquire(const fs::path& path) {
+        const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd < 0) throw fs::filesystem_error("Could not lock game folder", path, std::error_code(errno, std::generic_category()));
+        // A previous owner may have unlinked this inode between open and flock; only the file still at `path` counts.
+        struct stat held {}, current {};
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0 || ::fstat(fd, &held) != 0 || ::stat(path.c_str(), &current) != 0 ||
+            held.st_ino != current.st_ino) {
+            ::close(fd);
+            throw ImportError("Another import is using this game folder.");
+        }
+        m_fd = fd;
+        m_path = path;
+    }
+
+private:
+    int m_fd = -1;
+    fs::path m_path;
+#endif
+};
+
+void MoveDirectory(const fs::path& from, const fs::path& to) {
+#ifdef _WIN32
+    DWORD failure = ERROR_SUCCESS;
+    for (int attempt = 0; attempt != 20; ++attempt) {
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) return;
+        failure = GetLastError();
+        if (failure != ERROR_ACCESS_DENIED && failure != ERROR_SHARING_VIOLATION) break;
+        Sleep(50);
+    }
+    throw fs::filesystem_error("Could not move imported game folder", from, to, std::error_code(failure, std::system_category()));
+#else
+    fs::rename(from, to);
+#endif
+}
 // ---- raw disc image containers --------------------------------------------------------------------------
 
 class RawImage {
@@ -486,7 +596,8 @@ std::unique_ptr<RawImage> OpenDiscImage(const fs::path& chosen) {
             if (Be32(magic) == kWiiMagic || Be32(magic + 4) == kGcMagic) return std::make_unique<SplitIsoImage>(parts);
         }
     }
-    if (ext == ".wad") throw ImportError("WAD files install Wii titles or channels. This port needs the R2VE01 game disc or its extracted files.");
+    if (ext == ".wad") throw ImportError("WAD files install Wii titles or channels. This port needs the "
+                                             + std::string(kGameId) + " game disc or its extracted files.");
     if (ext == ".dol" || ext == ".elf" || ext == ".app" || ext == ".tik" || ext == ".tmd")
         throw ImportError("That is a single Wii file, not a disc image. Select the whole game disc image (ISO, NKit, WBFS, RVZ, WIA, CHD, CISO, GCZ, WDF) or the extracted game folder.");
     if (ext == ".nfs") throw ImportError("Wii U virtual-console .nfs files are not supported. Use an ISO, NKit, WBFS, RVZ, WIA, CHD, CISO, GCZ or WDF image of the Wii disc.");
@@ -619,7 +730,11 @@ public:
         bool explicitFile = false;
         fs::path chosen = requestedKeyFile;
         if (chosen.empty()) {
+#ifdef _WIN32
             const wchar_t* configured = _wgetenv(L"SIN_WII_KEY_FILE");
+#else
+            const char* configured = std::getenv("SIN_WII_KEY_FILE");
+#endif
             if (configured && *configured) chosen = fs::path(configured);
         }
         std::vector<fs::path> scanned;
@@ -871,7 +986,7 @@ Result ImportDisc(const fs::path& image, const fs::path& gameDir, Progress& prog
     const auto started = std::chrono::steady_clock::now();
     const fs::path staging = fs::path(gameDir).concat(".importing");
     const fs::path lockPath = fs::path(gameDir).concat(".import.lock");
-    std::unique_ptr<void, decltype(&CloseHandle)> lock(nullptr, CloseHandle);
+    ImportLock lock;
     bool ownsStaging = false;
     auto cleanup = [&] {
         if (!ownsStaging) return;
@@ -964,15 +1079,7 @@ Result ImportDisc(const fs::path& image, const fs::path& gameDir, Progress& prog
             throw ImportError(text);
         }
 
-        const HANDLE handle = CreateFileW(lockPath.c_str(), GENERIC_WRITE | DELETE, 0, nullptr,
-                                          OPEN_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) {
-            const DWORD failure = GetLastError();
-            if (failure == ERROR_SHARING_VIOLATION) throw ImportError("Another import is using this game folder.");
-            throw fs::filesystem_error("Could not lock game folder", lockPath,
-                                       std::error_code(failure, std::system_category()));
-        }
-        lock.reset(handle);
+        lock.Acquire(lockPath);
         fs::remove_all(staging);
         fs::create_directory(staging);
         ownsStaging = true;
@@ -1027,27 +1134,16 @@ Result ImportDisc(const fs::path& image, const fs::path& gameDir, Progress& prog
         progress.SetStage("Finishing");
         if (progress.cancel.load(std::memory_order_relaxed)) throw ImportCancelled{};
         const auto previous = fs::path(gameDir).concat(".previous");
-        const auto moveDirectory = [](const fs::path& from, const fs::path& to) {
-            DWORD failure = ERROR_SUCCESS;
-            for (int attempt = 0; attempt != 20; ++attempt) {
-                if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) return;
-                failure = GetLastError();
-                if (failure != ERROR_ACCESS_DENIED && failure != ERROR_SHARING_VIOLATION) break;
-                Sleep(50);
-            }
-            throw fs::filesystem_error("Could not move imported game folder", from, to,
-                                       std::error_code(failure, std::system_category()));
-        };
         if (fs::exists(previous)) {
             if (fs::exists(gameDir)) fs::remove_all(previous);
-            else moveDirectory(previous, gameDir);
+            else MoveDirectory(previous, gameDir);
         }
         const bool replacing = fs::exists(gameDir);
-        if (replacing) moveDirectory(gameDir, previous);
+        if (replacing) MoveDirectory(gameDir, previous);
         try {
-            moveDirectory(staging, gameDir);
+            MoveDirectory(staging, gameDir);
         } catch (...) {
-            if (replacing) moveDirectory(previous, gameDir);
+            if (replacing) MoveDirectory(previous, gameDir);
             throw;
         }
         if (replacing) fs::remove_all(previous, ec);
@@ -1345,14 +1441,14 @@ bool BuildModuleImage(const std::vector<uint8_t>& rsoBytes, const std::vector<ui
 
 }  // namespace DiscImport
 
-#else  // !_WIN32: the importer relies on Windows CNG; other platforms keep the manual dvd_root workflow.
+#else  // macOS: no crypto backend is wired up here; it keeps the manual dvd_root workflow.
 
 namespace DiscImport {
 void Progress::SetStage(std::string, std::string) {}
 void Progress::Get(std::string&, std::string&) const {}
 Result ImportDisc(const std::filesystem::path&, const std::filesystem::path&, Progress&, Summary&, std::string& error,
                   const std::filesystem::path&) {
-    error = "Disc import is only available on Windows.";
+    error = "Disc import is not available on this platform.";
     return Result::Failed;
 }
 bool IsGameDirectoryComplete(const std::filesystem::path&) { return false; }

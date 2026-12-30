@@ -332,28 +332,28 @@ if(MKW_BUILD_PRODUCTS)
 
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/PublicProducts.cmake")
 else()
-    if(MKW_PLATFORM_MACOS)
+    if(MKW_PLATFORM_MACOS OR MKW_PLATFORM_LINUX)
         # Compile-only audit of native runtime sources. It deliberately avoids
         # translated products until their host dependencies are portable.
         # runtime/src is game-independent; per-game glue lives in runtime/game.
-        add_library(mkw_macos_native_compile OBJECT ${SOURCES})
-        target_include_directories(mkw_macos_native_compile PRIVATE
+        add_library(mkw_native_compile OBJECT ${SOURCES})
+        target_include_directories(mkw_native_compile PRIVATE
             "${CMAKE_CURRENT_LIST_DIR}/include" "${CMAKE_CURRENT_LIST_DIR}/src"
             "${CMAKE_CURRENT_LIST_DIR}/.." "${MKW_AURORA_DIR}/include")
-        target_compile_features(mkw_macos_native_compile PRIVATE cxx_std_20)
-        target_compile_definitions(mkw_macos_native_compile PRIVATE SDL_MAIN_HANDLED TARGET_PC)
-        target_link_libraries(mkw_macos_native_compile PRIVATE
+        target_compile_features(mkw_native_compile PRIVATE cxx_std_20)
+        target_compile_definitions(mkw_native_compile PRIVATE SDL_MAIN_HANDLED TARGET_PC)
+        target_link_libraries(mkw_native_compile PRIVATE
             aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx
             mkw::toml11)
-        if(MKW_PLATFORM_MACOS_X86_64)
-            target_link_libraries(mkw_macos_native_compile PRIVATE mkw::libco)
-            target_compile_options(mkw_macos_native_compile PRIVATE
+        if(MKW_HOST_IS_X86_64)
+            target_link_libraries(mkw_native_compile PRIVATE mkw::libco)
+            target_compile_options(mkw_native_compile PRIVATE
                 -march=x86-64-${MKW_X86_CPU_PROFILE})
             if(MKW_X86_CPU_PROFILE STREQUAL "v2")
-                target_compile_definitions(mkw_macos_native_compile PRIVATE MKW_X86_CPU_PROFILE_V2=1)
+                target_compile_definitions(mkw_native_compile PRIVATE MKW_X86_CPU_PROFILE_V2=1)
             endif()
         endif()
-        set_target_properties(mkw_macos_native_compile PROPERTIES UNITY_BUILD OFF)
+        set_target_properties(mkw_native_compile PROPERTIES UNITY_BUILD OFF)
     endif()
     add_custom_target(mkw_platform_paths_check DEPENDS mkw_platform)
     message(STATUS "Translated product targets disabled (MKW_BUILD_PRODUCTS=OFF)")
