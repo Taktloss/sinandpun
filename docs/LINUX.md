@@ -11,7 +11,8 @@ translates and compiles the game on the player's computer (5.5 minutes on a Ryze
 side. The guide is [README-package.txt](../tools/linux_package/README-package.txt); it also explains how to add FSR 4.
 
 `tools/linux_package/build.sh` makes the AppImage; the top of the script lists what it needs. `check_package.py` runs as part of
-it and compares every file with both discs and the translated code.
+it and compares every file with both discs and the translated code. `compare_code.py` checks that a setup from the package translates
+the same code as the normal build; run it for both releases before publishing.
 
 ## Build
 

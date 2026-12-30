@@ -181,7 +181,7 @@ def translate(release, work, disc, jobs):
     failure = T("Translating the game failed.", "Das Übersetzen des Spiels ist fehlgeschlagen.")
     # The collector for servers is faster but keeps a heap per core.
     environment = {"LD_LIBRARY_PATH": str(PACKAGE / "helpers"), "DOTNET_gcServer": "1" if memory() > 10 * GIB else "0", "DOTNET_EnableDiagnostics": "0"}
-    translator = PACKAGE / "translator/Translator.Cli"
+    translator = PACKAGE / "translator" / release / "Translator.Cli"
     for name in ("generated", "build", "projects", "runtime", "tools", "orig", "parts"):
         shutil.rmtree(work / name, ignore_errors=True)
     # The translator writes beside its sources, and the package cannot be written to.

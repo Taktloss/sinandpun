@@ -239,7 +239,16 @@ def main(work, translator, starter, target):
         shutil.copytree(build / name, target / "beside/both" / name)
 
     python(target)
+    # Each release has its own translator; what both have in common is there only once.
     shutil.copytree(translator, target / "translator")
+    first, second = (target / "translator" / game_id for game_id in ("R2VE01", "R2VP01"))
+    for file in second.rglob("*"):
+        twin = first / file.relative_to(second)
+        if file.is_file() and twin.is_file() and file.read_bytes() == twin.read_bytes():
+            file.unlink()
+            os.link(twin, file)
+    if (first / "Translator.Core.dll").samefile(second / "Translator.Core.dll"):
+        raise SystemExit("Both releases have the same translator, so one of them lacks its inserts.")
     # The translator needs OpenSSL and the C++ library; the versions of old and new distributions differ.
     libs = Path("/usr/lib/x86_64-linux-gnu")
     for name in ("libssl.so.3", "libcrypto.so.3", "libstdc++.so.6", "libgcc_s.so.1", "libexpat.so.1", "libz.so.1"):

@@ -35,6 +35,7 @@ container() {
         -v "$GCC13/usr/include/x86_64-linux-gnu/c++/13:/usr/include/x86_64-linux-gnu/c++/13:ro" \
         -v "$GCC13/$gcc:/$gcc:ro" -w "$ROOT" "$CONTAINER" "$@"
 }
+builds=()
 step() { printf '\n== %s\n' "$*"; }
 
 step 'Prepare'
@@ -79,11 +80,19 @@ container bash -c "set -e; export PATH=/llvm/bin:\$PATH; mkdir -p $work/start; c
     clang -O2 -c $ROOT/$here/glibc_bridge.c -o bridge.o
     clang++ \$G *.o $work/us/deps/sdl-build/libSDL3.a -static-libstdc++ -static-libgcc -fuse-ld=lld -pthread -lm -ldl -lrt -s -o start"
 
+# One per release: the inserts for co-op, cheats and the jingle are in the translator and name addresses of the release.
 step 'Translator'
-rsync -a --delete --exclude bin --exclude obj translator/ "$work/translator-src/"
 rm -rf "$work/translator"
-dotnet publish "$work/translator-src/src/Translator.Cli/Translator.Cli.csproj" -c Release -r linux-x64 --self-contained \
-    -p:InvariantGlobalization=true -p:DebugType=none "-p:PathMap=$work/translator-src=translator" -o "$work/translator" --nologo -v quiet
+for release in R2VE01 R2VP01; do
+    src=$ROOT; [[ $release == R2VP01 ]] && src=$ROOT/build/eu
+    copy=$work/translator-src/$release
+    mkdir -p "$copy"
+    rsync -a --delete --exclude bin --exclude obj "$src/translator/" "$copy/"
+    dotnet publish "$copy/src/Translator.Cli/Translator.Cli.csproj" -c Release -r linux-x64 --self-contained \
+        -p:InvariantGlobalization=true -p:DebugType=none "-p:PathMap=$copy=translator" -o "$work/translator/$release" --nologo -v quiet &
+    builds+=($!)
+done
+for build in "${builds[@]}"; do wait "$build"; done
 mkdir -p "$work/licenses"
 net=$(ls -d ~/.nuget/packages/microsoft.netcore.app.runtime.linux-x64/8.* | sort -V | tail -1)
 cp "$net/LICENSE.TXT" "$work/licenses/dotnet.txt"
