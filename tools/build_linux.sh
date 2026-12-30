@@ -7,7 +7,10 @@
 # The disc image is only needed once; afterwards orig/<game id> is reused.
 # Result: build/linux/sinandpun plus its data files, for Europe build/eu/build/linux/sinandpun.
 #
-#   JOBS=n        parallel compile jobs (default: limited by cores and free memory)
+#   MEMORY=low    a quarter of the memory that is free now and idle priority, to use the computer meanwhile
+#   MEMORY=normal half of it (default)
+#   MEMORY=full   four fifths of it, the fastest build
+#   JOBS=n        parallel compile jobs (default: what fits into that memory)
 #   BUILD_DIR=d   build directory (default: build/linux)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -45,13 +48,31 @@ if ((${#missing[@]})); then
     exit 1
 fi
 
+# Stay within a share of the memory that is free now. systemd enforces it where available.
+if [[ -z ${BUILD_MEMORY_GB:-} ]]; then
+    free_gb=$(awk '/MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)
+    case ${MEMORY:-normal} in
+        low) BUILD_MEMORY_GB=$((free_gb / 4)) ;;
+        normal) BUILD_MEMORY_GB=$((free_gb / 2)) ;;
+        full) BUILD_MEMORY_GB=$((free_gb * 4 / 5)) ;;
+        *) echo "MEMORY is low, normal or full, not $MEMORY" >&2; exit 1 ;;
+    esac
+    ((BUILD_MEMORY_GB < 3)) && BUILD_MEMORY_GB=3
+    export BUILD_MEMORY_GB
+    run=()
+    [[ ${MEMORY:-normal} == low ]] && run=(nice -n 19)
+    if systemd-run --user --scope -q true 2>/dev/null; then
+        run+=(systemd-run --user --scope -q -p "MemoryMax=${BUILD_MEMORY_GB}G" -p MemorySwapMax=512M)
+    fi
+    ((${#run[@]})) && exec "${run[@]}" tools/build_linux.sh "$@"
+fi
 if [[ -z ${JOBS:-} ]]; then
     # A translated shard needs up to about 1.2 GB while it compiles.
-    free_gb=$(awk '/MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)
-    JOBS=$(nproc)
-    ((JOBS > free_gb * 4 / 5)) && JOBS=$((free_gb * 4 / 5))
+    JOBS=$((BUILD_MEMORY_GB * 4 / 5))
+    ((JOBS > $(nproc))) && JOBS=$(nproc)
     ((JOBS < 1)) && JOBS=1
 fi
+echo "Building with $JOBS jobs in $BUILD_MEMORY_GB GB of memory (MEMORY=${MEMORY:-normal})"
 step() { printf '\n== %s\n' "$*"; }
 
 step 'Configure host tools'
@@ -73,7 +94,7 @@ translator() { dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translato
 
 step 'Translate main.dol'
 translator emit-native-index --project $project/recomp.yml --out runtime/native-index.json
-translator translate-recursive 0x80006310 --project $project/recomp.yml --threads "$(nproc)" \
+translator translate-recursive 0x80006310 --project $project/recomp.yml --threads "$JOBS" \
     --output-metadata generated/base_translation_output.json
 translator generate-data-init --project $project/recomp.yml
 translator emit-build-shards --project $project/recomp.yml
@@ -84,7 +105,7 @@ for stage in "${stages[@]}"; do
     python3 tools/rso_link.py "$game/files/$stage.rso" "$game/sys/main.dol" "$game/files/gs2.sel" 0x97DC0000 "build/modules/$stage"
     rm -f "build/modules/$stage.map.orig"
     python3 tools/module_seeds.py "$stage" --write --prune-jt
-    translator translate-recursive 0x80006310 --project "$project/$stage.yml" --threads "$(nproc)" \
+    translator translate-recursive 0x80006310 --project "$project/$stage.yml" --threads "$JOBS" \
         --output-metadata "build/generated-$stage/base_translation_output.json"
 done
 python3 tools/module_shards.py

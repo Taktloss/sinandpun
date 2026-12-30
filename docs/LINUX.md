@@ -22,7 +22,9 @@ tools/build_linux.sh --eu /path/to/game.rvz    # Europe, result in build/eu/buil
 ```
 
 - RVZ and WIA images made by Dolphin need no key. Encrypted ISO and WBFS images need your Wii key as second argument.
-- `JOBS=4` limits the parallel compile jobs. A single job can need more than 1 GB of memory.
+- `MEMORY` chooses how much of the free memory the build may use: `low` (a quarter, with low priority, to use the
+  computer meanwhile), `normal` (half, the default) or `full` (four fifths). The number of parallel jobs follows from it;
+  `JOBS=4` sets it by hand. A single job can need more than 1 GB.
 - `CPU_PROFILE` selects the processor level (default `v3`, that is AVX2).
 - The game data, the translated code and the result stay in directories that git ignores. Do not publish them.
 
