@@ -15,16 +15,13 @@
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
+#include "host_context.h"
 #include "memory.h"
 #include "os_internal.h"
 #include "runtime_log.h"
 
 #include <cstdint>
 #include <exception>
-
-#if defined(_WIN32)
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -35,10 +32,9 @@ const uint32_t kIdleThreadAddr = MKW_GADDR(8042A9B8);
 constexpr uint32_t kGameCodeLo = 0x80003100u;
 constexpr uint32_t kGameCodeHi = 0x80150000u;
 
-#if defined(_WIN32)
 struct IdleCoroutine {
-    void* fiber = nullptr;
-    void* hostFiber = nullptr;
+    HostContext::Handle fiber = nullptr;
+    HostContext::Handle hostFiber = nullptr;
     CpuContext* cpu = nullptr;
     CpuContext idleRegs{};
     CpuContext hostRegs{};
@@ -51,7 +47,7 @@ struct IdleCoroutine {
 
 IdleCoroutine g_idle;
 
-void CALLBACK IdleFiberProc(void*) {
+void IdleFiberProc(void*) {
     IdleCoroutine& co = g_idle;
     try {
         CpuContextScope scope(co.cpu);
@@ -64,7 +60,7 @@ void CALLBACK IdleFiberProc(void*) {
     }
     co.dead = true;
     for (;;) {
-        SwitchToFiber(co.hostFiber);
+        HostContext::Switch(co.hostFiber);
     }
 }
 
@@ -87,9 +83,9 @@ bool PrepareIdle(CpuContext* cpu) {
         return false; // OSSetIdleFunction not called yet (or only the SDK default idle loop).
     }
     g_idle.entry = entry;
-    g_idle.fiber = CreateFiberEx(0, 1024 * 1024, 0, IdleFiberProc, nullptr);
+    g_idle.fiber = HostContext::Create(1024 * 1024, IdleFiberProc, nullptr);
     if (!g_idle.fiber) {
-        RT_LOG(RT_TAG_OS) << "idle coroutine: CreateFiberEx failed" << std::endl;
+        RT_LOG(RT_TAG_OS) << "idle coroutine: no host context available" << std::endl;
         g_idle.dead = true;
         return false;
     }
@@ -105,14 +101,12 @@ bool PrepareIdle(CpuContext* cpu) {
                       << " arg=0x" << g_idle.arg << std::dec << std::endl;
     return true;
 }
-#endif
 
 } // namespace
 
 // Runs the game's idle function for up to `maxResumes` poll intervals (or until a thread other than
 // the idle thread becomes runnable). Called from the scheduler's idle loop.
 extern "C" void OS_HLE_RunIdleSlice(CpuContext* cpu, int maxResumes) {
-#if defined(_WIN32)
     if (!cpu || g_idle.dead || g_idle.inside) {
         return;
     }
@@ -120,12 +114,12 @@ extern "C" void OS_HLE_RunIdleSlice(CpuContext* cpu, int maxResumes) {
         return;
     }
     g_idle.cpu = cpu;
-    g_idle.hostFiber = GetCurrentFiber();
+    g_idle.hostFiber = HostContext::Current();
     g_idle.hostRegs = *cpu;
     for (int i = 0; i < maxResumes && !g_idle.dead; ++i) {
         *cpu = g_idle.idleRegs;
         g_idle.inside = true;
-        SwitchToFiber(g_idle.fiber);
+        HostContext::Switch(g_idle.fiber);
         g_idle.inside = false;
         if ((::Memory::Read32(kSchedulerPendingFlagAddr) & ~1u) != 0) {
             break;
@@ -133,23 +127,15 @@ extern "C" void OS_HLE_RunIdleSlice(CpuContext* cpu, int maxResumes) {
     }
     *cpu = g_idle.hostRegs;
     MkwApplyHostNiMode(cpu->fpscr);
-#else
-    (void)cpu;
-    (void)maxResumes;
-#endif
 }
 
 // Emitted by the translator at every basic-block entry of functions listed in
 // translation.loop_poll_functions. Outside the idle coroutine it is a no-op.
 void GuestLoopPoll(CpuContext* ctx) {
-#if defined(_WIN32)
     if (!g_idle.inside || ctx == nullptr) {
         return;
     }
     g_idle.idleRegs = *ctx;
-    SwitchToFiber(g_idle.hostFiber);
+    HostContext::Switch(g_idle.hostFiber);
     // Resumed: OS_HLE_RunIdleSlice already loaded idleRegs into the shared context.
-#else
-    (void)ctx;
-#endif
 }
