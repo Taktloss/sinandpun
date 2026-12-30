@@ -275,7 +275,14 @@ void LimitResolutionForFrameRate() {
 // ---- upscaler (video.upscaler / fsr_quality / fsr_sharpness; docs/FSR-NOTES.md) -------------------------
 // One selector for every upscaler. Index 0 = off, 1 = FSR 1 (spatial); further upscalers (DLSS, FSR 3) append
 // a label and a config name here and a branch in ApplyUpscaler().
-constexpr std::array<const char*, 4> kUpscalerLabels = {"Off", "FSR 1 (spatial)", "AMD FSR (temporal, DX12)", "NVIDIA DLSS"};
+#if defined(__linux__)
+constexpr const char* kTemporalFsrLabel = "AMD FSR 3.1 (temporal)";
+constexpr const char* kTemporalFsrNeeds = "it needs Vulkan and libsin_fsr3.so beside the game";
+#else
+constexpr const char* kTemporalFsrLabel = "AMD FSR (temporal, DX12)";
+constexpr const char* kTemporalFsrNeeds = "it needs Direct3D 12";
+#endif
+constexpr std::array<const char*, 4> kUpscalerLabels = {"Off", "FSR 1 (spatial)", kTemporalFsrLabel, "NVIDIA DLSS"};
 constexpr std::array<const char*, 4> kUpscalerConfigNames = {"off", "fsr1", "fsr3", "dlss"};
 constexpr int kUpscalerFsr1 = 1;
 constexpr int kUpscalerTemporal = 2;
@@ -1553,7 +1560,7 @@ void BuildUpscalingSection(ListView& v) {
         const bool temporal = g_graphicsDraft.upscaler == kUpscalerTemporal;
         if (v.Choice("FSR quality", &quality, temporal ? temporalLabels.data() : kFsrQualityLabels.data(), static_cast<int>(kFsrQualityLabels.size()),
                      kDefaultFsrQualityIndex,
-                     "Ratio between output and internal resolution (per axis). Ultra Quality renders 77% of the window size, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33%. Native turns FSR 1 off; with temporal FSR it is Native AA, AMD's equivalent of DLAA (Direct3D 12).") & kChanged) {
+                     "Ratio between output and internal resolution (per axis). Ultra Quality renders 77% of the window size, Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33%. Native turns FSR 1 off; with temporal FSR it is Native AA, AMD's equivalent of DLAA.") & kChanged) {
             g_graphicsDraft.fsrQuality = quality;
         }
         if (v.Slider("FSR sharpness", &g_graphicsDraft.fsrSharpness, 0.0f, 100.0f, 5.0f, "%.0f%%",
@@ -1572,8 +1579,10 @@ void BuildUpscalingSection(ListView& v) {
         v.Info("Internal resolution", internal);
         v.Info("Output resolution", output);
         const bool temporalSelected = g_graphicsDraft.upscaler == kUpscalerTemporal;
+        const std::string unavailable = std::string("Temporal FSR is not available on this frame (") + kTemporalFsrNeeds +
+                                        "); FSR 1 spatial upscaling is running instead.";
         v.Note(info.active == AURORA_UPSCALER_FSR3 ? "AMD temporal FSR is running."
-               : live ? (temporalSelected ? "Temporal FSR is not available on this frame (it needs Direct3D 12); FSR 1 spatial upscaling is running instead."
+               : live ? (temporalSelected ? unavailable.c_str()
                                           : "Spatial upscaling is running.")
                : (temporalSelected ? "Temporal FSR is selected but not running (Native quality, changes not applied yet, or the window is not larger than the internal size)."
                                    : "FSR 1 is selected but not running (Native quality, changes not applied yet, or the window is not larger than the internal size)."));

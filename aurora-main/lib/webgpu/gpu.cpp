@@ -1324,6 +1324,14 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
       requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle);
       requiredFeatures.push_back(wgpu::FeatureName::SharedFenceDXGISharedHandle);
     }
+#if defined(__linux__)
+    // The same for temporal FSR on Vulkan (docs/LINUX.md).
+    if (backend == wgpu::BackendType::Vulkan && g_adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryOpaqueFD) &&
+        g_adapter.HasFeature(wgpu::FeatureName::SharedFenceSyncFD)) {
+      requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryOpaqueFD);
+      requiredFeatures.push_back(wgpu::FeatureName::SharedFenceSyncFD);
+    }
+#endif
 
     g_hasCoreFeatures = false;
     g_bcTexturesSupported = false;
@@ -1455,8 +1463,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
   }
   g_queue = g_device.GetQueue();
   dlss::start(g_device, g_adapterInfo, g_backendType,
-              g_device.HasFeature(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle) &&
-                  g_device.HasFeature(wgpu::FeatureName::SharedFenceDXGISharedHandle),
+              (g_device.HasFeature(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle) &&
+               g_device.HasFeature(wgpu::FeatureName::SharedFenceDXGISharedHandle)) ||
+                  (g_device.HasFeature(wgpu::FeatureName::SharedTextureMemoryOpaqueFD) &&
+                   g_device.HasFeature(wgpu::FeatureName::SharedFenceSyncFD)),
               {});
 
   const wgpu::Status status = g_surface.GetCapabilities(g_adapter, &g_surfaceCapabilities);

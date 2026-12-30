@@ -11,6 +11,7 @@
 #   MEMORY=normal half of it (default)
 #   MEMORY=full   four fifths of it, the fastest build
 #   JOBS=n        parallel compile jobs (default: what fits into that memory)
+#   FSR3=0        build without AMD FSR 3.1 (its sources are downloaded once, about 170 MB)
 #   BUILD_DIR=d   build directory (default: build/linux)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -23,6 +24,7 @@ if [[ ${1:-} == --eu ]]; then
     python3 tools/port_region.py build/eu
     mkdir -p build/eu/orig
     ln -sfn "$root/orig/R2VP01" build/eu/orig/R2VP01
+    export FSR3_DIR="$root/third_party/amd/fsr3"
     image=${1:+$(realpath -- "$1")}
     key=${2:+$(realpath -- "$2")}
     export GAME_ID=R2VP01
@@ -43,8 +45,8 @@ for tool in cmake ninja dotnet python3 "${CC:-clang}" "${CXX:-clang++}"; do
 done
 if ((${#missing[@]})); then
     echo "Missing tools: ${missing[*]}" >&2
-    echo 'Fedora: sudo dnf install clang cmake ninja-build dotnet-sdk-8.0 python3 openssl-devel bzip2-devel xz-devel libzstd-devel zlib-devel' >&2
-    echo 'Debian: sudo apt install clang cmake ninja-build dotnet-sdk-8.0 python3 libssl-dev libbz2-dev liblzma-dev libzstd-dev zlib1g-dev' >&2
+    echo 'Fedora: sudo dnf install clang cmake ninja-build dotnet-sdk-8.0 python3 openssl-devel bzip2-devel xz-devel libzstd-devel zlib-devel glslang' >&2
+    echo 'Debian: sudo apt install clang cmake ninja-build dotnet-sdk-8.0 python3 libssl-dev libbz2-dev liblzma-dev libzstd-dev zlib1g-dev glslang-tools' >&2
     exit 1
 fi
 
@@ -74,6 +76,17 @@ if [[ -z ${JOBS:-} ]]; then
 fi
 echo "Building with $JOBS jobs in $BUILD_MEMORY_GB GB of memory (MEMORY=${MEMORY:-normal})"
 step() { printf '\n== %s\n' "$*"; }
+
+export FSR3_DIR=${FSR3_DIR:-$root/third_party/amd/fsr3}
+fsr3=
+if [[ ${FSR3:-1} == 0 ]]; then
+    :
+elif ! command -v glslangValidator >/dev/null; then
+    echo 'Building without FSR 3.1: glslangValidator is missing (Fedora: glslang, Debian: glslang-tools).' >&2
+else
+    step 'FSR 3.1 sources'
+    if tools/fetch_fsr_linux.sh; then fsr3=$FSR3_DIR; else echo 'Building without FSR 3.1.' >&2; fi
+fi
 
 step 'Configure host tools'
 cmake -S runtime -B build/linux-tools -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -113,7 +126,7 @@ python3 tools/module_shards.py
 step "Compile ($JOBS jobs)"
 cmake -S runtime -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
-    -DMKW_X86_CPU_PROFILE="${CPU_PROFILE:-v3}"
+    -DMKW_X86_CPU_PROFILE="${CPU_PROFILE:-v3}" -DSIN_FSR3_DIR="$fsr3"
 cmake --build "$build" --target WiiCompiled --parallel "$JOBS"
 echo
 echo "Done: $root/$build/sinandpun"

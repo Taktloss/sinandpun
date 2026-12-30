@@ -1015,7 +1015,13 @@ bool capture_scene_vertices(Draw& draw, const ShaderConfig& config, const uint8_
   return true;
 }
 void begin_velocity_frame() noexcept {
-  captureVelocity.store(webgpu::upscale::settings().mode == AURORA_UPSCALER_DLSS && webgpu::dlss::ready(), std::memory_order_relaxed);
+  const auto mode = webgpu::upscale::settings().mode;
+  bool capture = mode == AURORA_UPSCALER_DLSS && webgpu::dlss::ready();
+#if defined(__linux__)
+  // The Direct3D 12 path estimates the motion for FSR from the images; geometry motion is sharper and costs less.
+  capture = capture || (mode == AURORA_UPSCALER_FSR3 && webgpu::dlss::fsr_ready());
+#endif
+  captureVelocity.store(capture, std::memory_order_relaxed);
 }
 
 bool velocity_capture_enabled() noexcept {

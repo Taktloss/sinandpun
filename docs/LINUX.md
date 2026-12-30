@@ -9,9 +9,9 @@ You need your own disc image and these packages:
 
 ```sh
 # Fedora
-sudo dnf install clang cmake ninja-build dotnet-sdk-8.0 python3 openssl-devel bzip2-devel xz-devel libzstd-devel zlib-devel
+sudo dnf install clang cmake ninja-build dotnet-sdk-8.0 python3 openssl-devel bzip2-devel xz-devel libzstd-devel zlib-devel glslang
 # Debian, Ubuntu
-sudo apt install clang cmake ninja-build dotnet-sdk-8.0 python3 libssl-dev libbz2-dev liblzma-dev libzstd-dev zlib1g-dev
+sudo apt install clang cmake ninja-build dotnet-sdk-8.0 python3 libssl-dev libbz2-dev liblzma-dev libzstd-dev zlib1g-dev glslang-tools
 ```
 
 One script does everything: disc import, translation, stage modules, compile.
@@ -39,6 +39,20 @@ Without `--game` a setup window asks for the disc image; an encrypted ISO or WBF
 `--data=/absolute/path` selects another folder.
 
 `SIN_PERF_LOG=1` logs frame rate, frame times, CPU use and memory once per second.
+
+## AMD FSR 3.1
+
+Settings > Enhancements > Upscaler > "AMD FSR 3.1 (temporal)", or `upscaler = "fsr3"` in `Config.toml`. It works on any GPU
+with Vulkan 1.2, shared memory and sync file support. Otherwise, or without `libsin_fsr3.so` beside the game, FSR 1 runs.
+
+- `tools/fetch_fsr_linux.sh` stages the sources in `third_party/amd/fsr3` (git ignores them): AMD's FidelityFX SDK v1.1.4,
+  the last one with a Vulkan backend, and [xplane-fsr3](https://github.com/JonathanOrr/xplane-fsr3), which ports its
+  upscaler to Linux and adds the 3.1.5 fixes. Both are MIT licensed. The build script calls it; `FSR3=0` leaves FSR 3.1 out.
+- `aurora-main/lib/webgpu/fsr_vulkan.cpp` takes the place of `dlss.cpp` and works the same way: jitter, depth and motion
+  vectors come from the renderer, and the upscaler runs on a second Vulkan device on the same GPU. The two devices share the
+  images (opaque file descriptors) and wait for each other on the GPU (sync file descriptors).
+- `aurora-main/extern/fsr_vulkan` builds the library. The interface is `upscaler_module.h`.
+- `AURORA_FSR_TIMING=1` logs the GPU time of the upscaler.
 
 ## European release
 
@@ -68,6 +82,7 @@ Fedora-based system (Nobara 44), AMD Radeon RX 9070 XT with RADV, December 2026,
 - a person played the European release for 14 minutes with an 8BitDo gamepad: stage 0 completed, 59.75 fps on average, no crash
 - menu settings, including the screen style, are still set after a restart
 - clean exit on SIGINT and SIGTERM
+- FSR 3.1 in both releases: stage 3 in 1080p, also 4K and native anti-aliasing (US), switching in the menu, FSR 1 without the library
 
 ## Not checked yet
 
@@ -75,6 +90,6 @@ Fedora-based system (Nobara 44), AMD Radeon RX 9070 XT with RADV, December 2026,
 - sound by ear, other controllers, a real Wii Remote, gyro aiming
 - Nvidia and Intel graphics, fullscreen and resizing on a real X11 or Wayland desktop
 
-DLSS and temporal FSR (`fsr3`) need Direct3D 12, so they do not run in this build. FSR 1 runs instead.
+DLSS needs Direct3D 12, so it does not run in this build. FSR 1 runs instead.
 
 The HD texture packs are not part of this repository. Without them the original textures are shown.
