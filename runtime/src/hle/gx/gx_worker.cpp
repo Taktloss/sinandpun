@@ -22,6 +22,9 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__linux__)
+#include <pthread.h>
+#include <time.h>
 #endif
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -190,6 +193,9 @@ std::atomic<uint64_t> g_perfSyncNs{0};
 std::atomic<uint64_t> g_perfSyncCount{0};
 #if defined(_WIN32)
 std::atomic<HANDLE> g_perfWorkerHandle{nullptr};
+#elif defined(__linux__)
+// CPU clock of the worker thread, 0 until it runs.
+std::atomic<clockid_t> g_perfWorkerClock{0};
 #endif
 
 void WorkerMain() {
@@ -200,6 +206,10 @@ void WorkerMain() {
         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_QUERY_INFORMATION,
                         FALSE, 0);
         g_perfWorkerHandle.store(h, std::memory_order_release);
+    }
+#elif defined(__linux__)
+    if (clockid_t clock; pthread_getcpuclockid(pthread_self(), &clock) == 0) {
+        g_perfWorkerClock.store(clock, std::memory_order_release);
     }
 #endif
     PerfSched::TuneThread("gx");
@@ -428,6 +438,12 @@ void PerfTake(uint64_t& syncNs, uint64_t& syncs, uint64_t& workerCycles) {
         ULONG64 c = 0;
         QueryThreadCycleTime(h, &c);
         workerCycles = c;
+    }
+#elif defined(__linux__)
+    // CPU nanoseconds: Linux offers no thread cycle counter without extra rights.
+    timespec t{};
+    if (const clockid_t clock = g_perfWorkerClock.load(std::memory_order_acquire); clock && clock_gettime(clock, &t) == 0) {
+        workerCycles = static_cast<uint64_t>(t.tv_sec) * 1000000000u + static_cast<uint64_t>(t.tv_nsec);
     }
 #endif
 }

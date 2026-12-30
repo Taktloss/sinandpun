@@ -11,6 +11,8 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
 #endif
 
 namespace PerfPacing {
@@ -173,6 +175,11 @@ void OnGuestFrame() noexcept {
         GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
         faults = pmc.PageFaultCount;
         wsMb = static_cast<size_t>(pmc.WorkingSetSize >> 20);
+#elif defined(__linux__)
+        rusage usage{};
+        getrusage(RUSAGE_SELF, &usage);
+        faults = static_cast<uint64_t>(usage.ru_minflt + usage.ru_majflt);
+        wsMb = static_cast<size_t>(usage.ru_maxrss >> 10);  // peak, in KiB
 #endif
         const double other = ms - ph[kPhaseEndFrame] - ph[kPhasePace] - ph[kPhasePrewarm] - ph[kPhaseDvd] - ph[kPhaseRso] -
                              ph[kPhaseViWait] - ph[kPhaseGxSync];

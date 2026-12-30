@@ -33,6 +33,12 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <cstdio>
 #endif
 
 extern int g_gxFrameCount;  // hle/gx: number of EFB->XFB copies presented
@@ -55,6 +61,29 @@ bool g_gfEnabled = [] {
     return v && *v && *v != '0';
 }();
 }  // namespace
+
+// Windows counts thread cycles. Linux has no such counter without extra rights, so it reports CPU time instead:
+// nanoseconds here, which the same 1e-6 scale turns into milliseconds.
+#if defined(_WIN32)
+#define SIN_PERF_CPU_UNIT "Mcyc"
+#else
+#define SIN_PERF_CPU_UNIT "ms"
+#endif
+
+#if defined(__linux__)
+namespace {
+uint64_t GfThreadCycles() {
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return static_cast<uint64_t>(t.tv_sec) * 1000000000u + static_cast<uint64_t>(t.tv_nsec);
+}
+double GfNowMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+uint64_t g_gfCycleMark = 0;
+double g_gfLastMs = 0.0;
+}  // namespace
+#endif
 
 #if defined(_WIN32)
 namespace {
@@ -80,7 +109,7 @@ double g_gfLastMs = 0.0;
 
 // Called by GXCopyDisp (guest thread) right before the pace wait.
 void PerfLog_GuestFrameCopy() {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (!g_gfEnabled) {
         return;
     }
@@ -97,7 +126,7 @@ void PerfLog_GuestFrameCopy() {
 
 // Called by GXCopyDisp (guest thread) right after the pace wait returned.
 void PerfLog_GuestFrameResume() {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (g_gfEnabled) {
         g_gfCycleMark = GfThreadCycles();
     }
@@ -105,6 +134,46 @@ void PerfLog_GuestFrameResume() {
 }
 
 namespace {
+
+#if defined(_WIN32) || defined(__linux__)
+struct ProcessUse {
+    uint64_t cpu100ns = 0;
+    size_t workingSetBytes = 0;
+    unsigned long pageFaults = 0;
+};
+
+ProcessUse ReadProcessUse() {
+    ProcessUse use;
+#if defined(_WIN32)
+    FILETIME c, e, k, u;
+    GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+    const auto to100ns = [](const FILETIME& f) {
+        return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime;
+    };
+    use.cpu100ns = to100ns(k) + to100ns(u);
+    PROCESS_MEMORY_COUNTERS pmc{};
+    GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
+    use.workingSetBytes = pmc.WorkingSetSize;
+    use.pageFaults = pmc.PageFaultCount;
+#else
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    const auto to100ns = [](const timeval& t) {
+        return static_cast<uint64_t>(t.tv_sec) * 10000000u + static_cast<uint64_t>(t.tv_usec) * 10u;
+    };
+    use.cpu100ns = to100ns(usage.ru_utime) + to100ns(usage.ru_stime);
+    use.pageFaults = static_cast<unsigned long>(usage.ru_minflt + usage.ru_majflt);
+    if (std::FILE* statm = std::fopen("/proc/self/statm", "r")) {
+        unsigned long total = 0, resident = 0;
+        if (std::fscanf(statm, "%lu %lu", &total, &resident) == 2) {
+            use.workingSetBytes = resident * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        }
+        std::fclose(statm);
+    }
+#endif
+    return use;
+}
+#endif
 
 const char* UpscalerName(AuroraUpscaler upscaler) {
     switch (upscaler) {
@@ -139,30 +208,22 @@ struct PerfLog {
             return;
         }
         std::thread([] {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
             using Clock = std::chrono::steady_clock;
             auto lastTime = Clock::now();
             int lastFrames = g_gxFrameCount;
-            const auto cpuNow = [] {
-                FILETIME c, e, k, u;
-                GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
-                const auto to100ns = [](const FILETIME& f) {
-                    return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime;
-                };
-                return to100ns(k) + to100ns(u);
-            };
-            uint64_t lastCpu = cpuNow();
+            uint64_t lastCpu = 0;
             std::this_thread::sleep_for(std::chrono::seconds(20));  // skip boot
             lastTime = Clock::now();
             lastFrames = g_gxFrameCount;
-            lastCpu = cpuNow();
+            lastCpu = ReadProcessUse().cpu100ns;
             double presentMaxRun = 0.0;
             AuroraPresentTiming baseline{};
             aurora_get_present_timing(&baseline);
             uint64_t lastPresents = baseline.totalPresentCount;
             uint32_t lastRetraces = VI_HLE_GetRetraceCount();
             uint32_t gfRead = g_gfWrite.load(std::memory_order_acquire);
-            DWORD lastPageFaults = 0;
+            unsigned long lastPageFaults = 0;
             uint64_t lastGxCycles = 0;
             {
                 uint64_t a = 0, b = 0;
@@ -173,9 +234,8 @@ struct PerfLog {
                 const auto now = Clock::now();
                 const double dt = std::chrono::duration<double>(now - lastTime).count();
                 const int frames = g_gxFrameCount;
-                const uint64_t cpu = cpuNow();
-                PROCESS_MEMORY_COUNTERS pmc{};
-                GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
+                const ProcessUse use = ReadProcessUse();
+                const uint64_t cpu = use.cpu100ns;
                 const double cpuPct = static_cast<double>(cpu - lastCpu) / 1e5 / dt;  // 100ns units -> % of one core
                 AuroraPresentTiming timing{};
                 aurora_get_present_timing(&timing);
@@ -193,7 +253,7 @@ struct PerfLog {
                         "slots=%u cpu=%.0f%% (of one core) ws=%zuMB\n",
                         guestFps, guestFps, presentFps, guestFps > 0.0 ? presentFps / guestFps : 0.0, guestFps / 60.0,
                         viRatio, interp.frameRateMode, static_cast<double>(interp.plannedFps), interp.activeSamples,
-                        cpuPct, static_cast<size_t>(pmc.WorkingSetSize >> 20));
+                        cpuPct, use.workingSetBytes >> 20);
                 AuroraVrrStatus vrr{};
                 aurora_get_vrr_status(&vrr);
                 RT_LOGF(RT_TAG_RUNTIME,
@@ -229,10 +289,10 @@ struct PerfLog {
                             return v[std::min<size_t>(n - 1, static_cast<size_t>(p * n))];
                         };
                         RT_LOGF(RT_TAG_RUNTIME,
-                                "[perf-gf] n=%u wall_ms p50=%.2f p99=%.2f p99.9=%.2f max=%.2f | cpu_Mcyc p50=%.1f "
+                                "[perf-gf] n=%u wall_ms p50=%.2f p99=%.2f p99.9=%.2f max=%.2f | cpu_" SIN_PERF_CPU_UNIT " p50=%.1f "
                                 "p99=%.1f p99.9=%.1f max=%.1f | pagefaults=%lu\n",
                                 n, q(wall, 0.5), q(wall, 0.99), q(wall, 0.999), wall.back(), q(cyc, 0.5), q(cyc, 0.99),
-                                q(cyc, 0.999), cyc.back(), static_cast<unsigned long>(pmc.PageFaultCount - lastPageFaults));
+                                q(cyc, 0.999), cyc.back(), use.pageFaults - lastPageFaults);
                     }
                 }
                 {
@@ -247,12 +307,12 @@ struct PerfLog {
                 {
                     uint64_t syncNs = 0, syncs = 0, gxCycles = 0;
                     GxWorker::PerfTake(syncNs, syncs, gxCycles);
-                    RT_LOGF(RT_TAG_RUNTIME, "[perf-gx] sync_wait=%.1fms/s syncs=%llu/s worker=%.1fMcyc/s\n",
+                    RT_LOGF(RT_TAG_RUNTIME, "[perf-gx] sync_wait=%.1fms/s syncs=%llu/s worker=%.1f" SIN_PERF_CPU_UNIT "/s\n",
                             static_cast<double>(syncNs) / 1e6 / dt, static_cast<unsigned long long>(syncs / dt),
                             static_cast<double>(gxCycles - lastGxCycles) * 1e-6 / dt);
                     lastGxCycles = gxCycles;
                 }
-                lastPageFaults = pmc.PageFaultCount;
+                lastPageFaults = use.pageFaults;
                 lastTime = now;
                 lastFrames = frames;
                 lastCpu = cpu;
