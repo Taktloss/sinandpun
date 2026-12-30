@@ -93,6 +93,8 @@ Fedora-based system (Nobara 44), AMD Radeon RX 9070 XT with RADV, December 2026,
 - FSR 3.1 in both releases: stage 3 in 1080p, also 4K and native anti-aliasing (US), switching in the menu, FSR 1 without the library
 - FSR 4 in both releases: stage 3 in 1080p; in the US release also 4K, native anti-aliasing, ultra performance, 4K at 120 fps
   with interpolated frames, switching in the menu, FSR 3.1 when FSR 4 cannot start
+- score, health bar and subtitles are drawn after FSR 3.1 and FSR 4 at the output resolution: stage 3 in both releases,
+  menus and the opening of stages 1 and 5 in the US release
 
 ## Not checked yet
 

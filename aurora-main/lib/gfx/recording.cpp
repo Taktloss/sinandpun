@@ -1525,6 +1525,17 @@ void note_emissive_light(const webgpu::scene_fx::PointLight& light) noexcept {
   if (g_recorder.lightCount < g_recorder.lights.size()) g_recorder.lights[g_recorder.lightCount++] = light;
 }
 
+// Whether the next draw samples an EFB copy, which makes it part of the scene and not of the HUD.
+static bool samples_efb_copy() noexcept {
+  const auto& state = gx::g_gxState;
+  if (state.copyTextures.empty()) return false;
+  for (u32 i = 0; i < state.numTevStages; ++i) {
+    const auto map = static_cast<u32>(state.tevStages[i].texMapId);
+    if (map < state.loadedTextures.size() && state.copyTextures.contains(state.loadedTextures[map].data)) return true;
+  }
+  return false;
+}
+
 bool note_projection_draw(bool orthographic) noexcept {
   if (!g_recorder.active() || g_recorder.inOffscreen || g_recorder.currentRenderPass == UINT32_MAX) {
     return false;
@@ -1580,8 +1591,13 @@ bool note_projection_draw(bool orthographic) noexcept {
     }
     return false;
   }
-  if (transition != pixel_perfect::GuiProjectionTransition::BeginGui) {
-    return frame.hudCandidate == &current_render_passes()[g_recorder.currentRenderPass];
+  // An EFB copy among the 2D draws (a post effect) ends the HUD pass. The actual HUD follows it and starts a new one;
+  // otherwise it stays in the scene and a temporal upscaler frays it. Draws of a copy still belong to the effect.
+  const auto& active = current_render_passes()[g_recorder.currentRenderPass];
+  const bool continuesGui = orthographic && frame.hudCandidate && frame.hudCandidate != &active &&
+                            !samples_efb_copy();
+  if (transition != pixel_perfect::GuiProjectionTransition::BeginGui && !continuesGui) {
+    return frame.hudCandidate == &active;
   }
 
   auto& previous = current_render_passes()[g_recorder.currentRenderPass];
