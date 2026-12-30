@@ -34,8 +34,14 @@ bool SetsOffset(const std::string& original, const char* message) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
 #if defined(__linux__)
+    if (argc > 1) {
+        // Started as "--data=<path>" or "--data <path>": globals must find it before main() parses it.
+        unsetenv("RECOMPLAUNCHER_DATA");
+        return Require(RuntimeConfigFile::ApplicationDataDirectory() == std::filesystem::path("/tmp/sin data"),
+                       "--data must select the settings before main() runs") ? 0 : 1;
+    }
     // Do not let launcher overrides mask the default XDG path regression.
     unsetenv("RECOMPLAUNCHER_DATA");
     if (setenv("HOME", "/tmp/sin-config-home", 1) != 0 ||

@@ -37,6 +37,10 @@ target_include_directories(mkw_runtime_config_tests PRIVATE
 target_compile_features(mkw_runtime_config_tests PRIVATE cxx_std_20)
 target_link_libraries(mkw_runtime_config_tests PRIVATE mkw_platform)
 add_test(NAME mkw_runtime_config_tests COMMAND mkw_runtime_config_tests)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME mkw_early_data_directory_tests COMMAND mkw_runtime_config_tests "--data=/tmp/sin data")
+    add_test(NAME mkw_early_data_directory_split_tests COMMAND mkw_runtime_config_tests --data "/tmp/sin data")
+endif()
 
 add_executable(mkw_controls_tests "${MKW_TEST_RUNTIME_DIR}/tests/controls_tests.cpp")
 target_include_directories(mkw_controls_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")

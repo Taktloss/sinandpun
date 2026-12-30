@@ -204,6 +204,23 @@ inline std::optional<std::filesystem::path> ProcessArgumentDataDirectory() {
         return found;
     }();
     return result;
+#elif defined(__linux__)
+    static const std::optional<std::filesystem::path> result = []() {
+        std::ifstream file("/proc/self/cmdline", std::ios::binary);
+        std::vector<std::string> arguments;
+        for (std::string argument; std::getline(file, argument, '\0');) arguments.push_back(argument);
+        for (size_t index = 1; index < arguments.size(); ++index) {
+            const std::string& argument = arguments[index];
+            if (argument.starts_with("--data=") && argument.size() > 7) {
+                return std::optional<std::filesystem::path>(argument.substr(7));
+            }
+            if (argument == "--data" && index + 1 < arguments.size() && !arguments[index + 1].starts_with("--")) {
+                return std::optional<std::filesystem::path>(arguments[index + 1]);
+            }
+        }
+        return std::optional<std::filesystem::path>{};
+    }();
+    return result;
 #else
     return std::nullopt;
 #endif
