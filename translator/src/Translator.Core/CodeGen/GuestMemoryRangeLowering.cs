@@ -114,7 +114,8 @@ public static class GuestMemoryRangeLowering
             if (remaining.Any(candidate => HasOverlappingOppositeAccess(
                     candidate.Access, candidates.Select(static item => item.Access))))
                 continue;
-            var invalidators = CollectInvalidators(function, group.Key.Base);
+            var invalidators = new InvalidatorIndex(
+                graph, function.Blocks.Count, CollectInvalidators(function, group.Key.Base));
             DefinitionSite? definition = null;
             if (definitions.TryGetValue(group.Key.Base, out var definitionSites))
             {
@@ -130,21 +131,32 @@ public static class GuestMemoryRangeLowering
                         candidate.Access.Index <= defined.InstructionIndex))
                     continue;
             }
-            // The pair predicate is invariant across rounds, so memoize it.
-            var groupIndex = new Dictionary<FunctionAccess, int>(ReferenceEqualityComparer.Instance);
-            foreach (var access in remaining) groupIndex.Add(access, groupIndex.Count);
-            var compatible = remaining.Count <= 4096 ? new sbyte[remaining.Count * remaining.Count] : null;
-            bool Compatible(FunctionAccess anchor, FunctionAccess candidate)
+            // An anchor's selection depends only on the members it selected: members it skipped never moved its
+            // window. It therefore stays valid across rounds until one of the selected accesses is planned.
+            var selections = new Dictionary<FunctionAccess, FunctionAccess[]>(ReferenceEqualityComparer.Instance);
+            FunctionAccess[] Select(FunctionAccess anchor)
             {
-                if (compatible is null)
-                    return DominatesAccess(graph, anchor, candidate) &&
-                        !HasInvalidatingBoundaryOnPath(graph, invalidators, anchor, candidate);
-                var slot = groupIndex[anchor] * groupIndex.Count + groupIndex[candidate];
-                if (compatible[slot] != 0) return compatible[slot] > 0;
-                var value = DominatesAccess(graph, anchor, candidate) &&
-                    !HasInvalidatingBoundaryOnPath(graph, invalidators, anchor, candidate);
-                compatible[slot] = value ? (sbyte)1 : (sbyte)-1;
-                return value;
+                var members = remaining
+                    .Where(candidate => DominatesAccess(graph, anchor, candidate) &&
+                        !invalidators.OnPath(anchor, candidate))
+                    .OrderBy(candidate => candidate.Access.Index);
+                // Keep a bounded affine window around the real anchor. A
+                // distant outlier must not suppress a useful safe fragment.
+                var selected = new List<FunctionAccess>();
+                long windowMin = anchor.Access.Address.Offset;
+                long windowMax = windowMin + anchor.Access.SizeBytes;
+                foreach (var candidate in members.OrderBy(candidate =>
+                             Math.Abs((long)candidate.Access.Address.Offset - anchor.Access.Address.Offset)))
+                {
+                    var nextMin = Math.Min(windowMin, candidate.Access.Address.Offset);
+                    var nextMax = Math.Max(windowMax,
+                        (long)candidate.Access.Address.Offset + candidate.Access.SizeBytes);
+                    if (nextMax - nextMin > MaxRangeLength) continue;
+                    windowMin = nextMin;
+                    windowMax = nextMax;
+                    selected.Add(candidate);
+                }
+                return selected.ToArray();
             }
             while (remaining.Count >= minimumAccesses)
             {
@@ -152,29 +164,12 @@ public static class GuestMemoryRangeLowering
                 FunctionAccess[] bestMembers = [];
                 foreach (var anchor in remaining)
                 {
-                    var members = remaining.Where(candidate => Compatible(anchor, candidate))
-                        .OrderBy(candidate => candidate.Access.Index)
-                        .ToList();
-                    // Keep a bounded affine window around the real anchor. A
-                    // distant outlier must not suppress a useful safe fragment.
-                    var selected = new List<FunctionAccess>();
-                    long windowMin = anchor.Access.Address.Offset;
-                    long windowMax = windowMin + anchor.Access.SizeBytes;
-                    foreach (var candidate in members.OrderBy(candidate =>
-                                 Math.Abs((long)candidate.Access.Address.Offset - anchor.Access.Address.Offset)))
-                    {
-                        var nextMin = Math.Min(windowMin, candidate.Access.Address.Offset);
-                        var nextMax = Math.Max(windowMax,
-                            (long)candidate.Access.Address.Offset + candidate.Access.SizeBytes);
-                        if (nextMax - nextMin > MaxRangeLength) continue;
-                        windowMin = nextMin;
-                        windowMax = nextMax;
-                        selected.Add(candidate);
-                    }
-                    if (selected.Count > bestMembers.Length)
+                    if (!selections.TryGetValue(anchor, out var selected))
+                        selections[anchor] = selected = Select(anchor);
+                    if (selected.Length > bestMembers.Length)
                     {
                         bestAnchor = anchor;
-                        bestMembers = selected.ToArray();
+                        bestMembers = selected;
                     }
                 }
                 if (bestAnchor is null || bestMembers.Length < minimumAccesses) break;
@@ -192,11 +187,13 @@ public static class GuestMemoryRangeLowering
                 // Placement is immediately before an access that executes on
                 // every path reaching the remaining consumers.
                 placed.Add(new PlacedResolve(bestAnchor.Access.Index - 1, resolve));
+                var planned = new HashSet<FunctionAccess>(bestMembers, ReferenceEqualityComparer.Instance);
                 foreach (var candidate in bestMembers)
-                {
                     plans[(candidate.BlockIndex, candidate.Access.Index)] = plan;
-                    remaining.Remove(candidate);
-                }
+                remaining.RemoveAll(planned.Contains);
+                foreach (var (anchor, selected) in selections)
+                    if (planned.Contains(anchor) || selected.Any(planned.Contains))
+                        selections.Remove(anchor);
             }
         }
         if (resolves.Count == 0) return function;
@@ -276,28 +273,44 @@ public static class GuestMemoryRangeLowering
             candidate.Address.Offset < accessEnd);
     }
 
-    private static bool HasInvalidatingBoundaryOnPath(
-        BlockGraph graph,
-        IReadOnlyList<InstructionSite> invalidators,
-        FunctionAccess anchor,
-        FunctionAccess consumer)
+    /// <summary>Answers whether any invalidating instruction can execute between two accesses.</summary>
+    private sealed class InvalidatorIndex
     {
-        var anchorBlock = anchor.BlockIndex;
-        var consumerBlock = consumer.BlockIndex;
-        var consumerReentered = anchorBlock != consumerBlock && graph.Cyclic[consumerBlock];
-        foreach (var invalidator in invalidators)
+        private readonly BlockGraph _graph;
+        private readonly int[]?[] _instructions;
+        private readonly ulong[] _blocks;
+
+        public InvalidatorIndex(BlockGraph graph, int blockCount, IReadOnlyList<InstructionSite> invalidators)
         {
-            var boundaryBlock = invalidator.BlockIndex;
-            var afterAnchor = boundaryBlock == anchorBlock
-                ? invalidator.InstructionIndex > anchor.Access.Index
-                : graph.Reaches(anchorBlock, boundaryBlock);
-            if (!afterAnchor) continue;
-            var beforeConsumer = boundaryBlock == consumerBlock
-                ? invalidator.InstructionIndex < consumer.Access.Index || consumerReentered
-                : graph.Reaches(boundaryBlock, consumerBlock);
-            if (beforeConsumer) return true;
+            _graph = graph;
+            _instructions = new int[blockCount][];
+            _blocks = new ulong[(blockCount + 63) >> 6];
+            foreach (var group in invalidators.GroupBy(static site => site.BlockIndex))
+            {
+                _instructions[group.Key] = group.Select(static site => site.InstructionIndex).Order().ToArray();
+                _blocks[group.Key >> 6] |= 1UL << (group.Key & 63);
+            }
         }
-        return false;
+
+        public bool OnPath(FunctionAccess anchor, FunctionAccess consumer)
+        {
+            var from = anchor.BlockIndex;
+            var to = consumer.BlockIndex;
+            if (from == to)
+            {
+                if (_instructions[from]?.Any(index =>
+                        index > anchor.Access.Index && index < consumer.Access.Index) == true)
+                    return true;
+            }
+            else if (_graph.Reaches(from, to))
+            {
+                if (_instructions[from] is { } leaving && leaving[^1] > anchor.Access.Index) return true;
+                if (_instructions[to] is { } entering &&
+                    (entering[0] < consumer.Access.Index || _graph.Cyclic[to]))
+                    return true;
+            }
+            return _graph.PassesThrough(from, to, _blocks);
+        }
     }
 
     private static IReadOnlyList<InstructionSite> CollectInvalidators(
@@ -322,11 +335,20 @@ public static class GuestMemoryRangeLowering
     {
         private readonly ulong[][] _dominators;
         private readonly ulong[][] _reach;
+        private readonly ulong[][] _reachedBy;
 
         private BlockGraph(ulong[][] dominators, ulong[][] reach, bool[] cyclic)
         {
             _dominators = dominators;
             _reach = reach;
+            _reachedBy = new ulong[reach.Length][];
+            for (var to = 0; to < reach.Length; to++)
+            {
+                var row = _reachedBy[to] = new ulong[(reach.Length + 63) >> 6];
+                for (var from = 0; from < reach.Length; from++)
+                    if ((reach[from][to >> 6] & (1UL << (to & 63))) != 0)
+                        row[from >> 6] |= 1UL << (from & 63);
+            }
             Cyclic = cyclic;
         }
 
@@ -339,6 +361,21 @@ public static class GuestMemoryRangeLowering
         /// <summary>Reflexive: every block reaches itself.</summary>
         public bool Reaches(int from, int to) =>
             (_reach[from][to >> 6] & (1UL << (to & 63))) != 0;
+
+        /// <summary>Whether a block of <paramref name="blocks"/> other than the two ends lies on a path between them.</summary>
+        public bool PassesThrough(int from, int to, ulong[] blocks)
+        {
+            var forward = _reach[from];
+            var backward = _reachedBy[to];
+            for (var word = 0; word < blocks.Length; word++)
+            {
+                var between = blocks[word] & forward[word] & backward[word];
+                if (word == from >> 6) between &= ~(1UL << (from & 63));
+                if (word == to >> 6) between &= ~(1UL << (to & 63));
+                if (between != 0) return true;
+            }
+            return false;
+        }
 
         public static BlockGraph Build(IrFunction function)
         {
