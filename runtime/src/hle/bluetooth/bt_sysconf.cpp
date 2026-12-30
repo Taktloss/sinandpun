@@ -4,14 +4,19 @@
 // controller, and the console settings come from Config.toml.
 
 #include "bluetooth/bt_controller.h"
+#include "disc_import.h"
 #include "hle_stubs.h"
 #include "memory.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
+#include <SDL3/SDL_locale.h>
+#include <SDL3/SDL_stdinc.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <string_view>
 
 namespace BluetoothSysconf {
 
@@ -132,3 +137,27 @@ extern "C" void SCSetWpadSpeakerVolume_HLE(CpuContext* ctx) {
     BluetoothSysconf::SetReturn(ctx, 1);
 }
 SIN_DISABLED_NATIVE_OVERRIDE_VOID(801B206C, SCSetWpadSpeakerVolume_HLE, (CpuContext* ctx), (ctx));
+
+// The console language (IPL.LNG). The European release has five text languages and follows the system language, as it
+// follows the console setting on a Wii. The other releases keep English.
+extern "C" void SCGetLanguage_HLE(CpuContext* ctx) {
+    static const uint32_t language = [] {
+        constexpr uint32_t kEnglish = 1;
+        constexpr std::array<std::string_view, 7> kCodes = {"ja", "en", "de", "fr", "es", "it", "nl"};
+        if (std::string_view(DiscImport::kGameId) != "R2VP01") return kEnglish;
+        uint32_t result = kEnglish;
+        if (SDL_Locale** locales = SDL_GetPreferredLocales(nullptr)) {
+            for (int i = 0; locales[i]; ++i) {
+                const auto found = std::find(kCodes.begin() + 1, kCodes.end(), std::string_view(locales[i]->language));
+                if (found != kCodes.end()) {
+                    result = static_cast<uint32_t>(found - kCodes.begin());
+                    break;
+                }
+            }
+            SDL_free(locales);
+        }
+        return result;
+    }();
+    BluetoothSysconf::SetReturn(ctx, language);
+}
+PPC_NATIVE_OVERRIDE_VOID(801B6A50, SCGetLanguage_HLE, (CpuContext* ctx), (ctx));
