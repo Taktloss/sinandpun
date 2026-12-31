@@ -58,21 +58,8 @@ void read_back_probe(void* dest) {
 }
 
 aurora::Vec2<uint32_t> scale_copy_dst(u32 logicalWidth, u32 logicalHeight) {
-  if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE) {
-    return {logicalWidth, logicalHeight};
-  }
-
-  const auto [logicalFbWidth, logicalFbHeight] = aurora::gx::logical_fb_size();
-  const auto [targetWidth, targetHeight] = aurora::gfx::get_render_target_size();
-  if (logicalFbWidth == 0 || logicalFbHeight == 0 || targetWidth == 0 || targetHeight == 0) {
-    return {logicalWidth, logicalHeight};
-  }
-
-  const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
-  const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
-  const auto scaledWidth = std::max<u32>(static_cast<u32>(std::lround(static_cast<float>(logicalWidth) * scaleX)), 1);
-  const auto scaledHeight = std::max<u32>(static_cast<u32>(std::lround(static_cast<float>(logicalHeight) * scaleY)), 1);
-  return {scaledWidth, scaledHeight};
+  const auto [scaleX, scaleY] = aurora::gx::logical_scale();
+  return {aurora::gx::scaled_copy_extent(logicalWidth, scaleX), aurora::gx::scaled_copy_extent(logicalHeight, scaleY)};
 }
 } // namespace
 
@@ -130,7 +117,11 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
   const u32 logicalDstWidth = stride != 0 ? stride * 16u : static_cast<u32>(src.width);
   const u32 iScale = g_gxState.bpRegValid.test(0x4E) ? g_gxState.bpRegCache[0x4E] & 0x1ffu : 256u;
   const u32 logicalDstHeight = num_xfb_lines(static_cast<u16>(src.height), iScale);
-  const auto rect = map_logical_scissor(src);
+  if (src.x == 0 && src.y == 0) {
+    g_gxState.displayCopySrcWidth = static_cast<u32>(src.width);
+    g_gxState.displayCopySrcHeight = static_cast<u32>(src.height);
+  }
+  const auto rect = map_logical_copy(src);
   const auto [dstWidth, dstHeight] = scale_copy_dst(std::max<u32>(logicalDstWidth, 1), std::max<u32>(logicalDstHeight, 1));
 
   auto& texture = g_gxState.displayCopyTexture;
@@ -158,7 +149,7 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
 }
 
 void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
-  const auto rect = map_logical_scissor(g_gxState.texCopySrc);
+  auto rect = map_logical_copy(g_gxState.texCopySrc);
   const auto texCopyFmt = g_gxState.texCopyFmt;
   // Reduction copies (source at least 2x the destination, e.g. mipmap box-filter copies) feed the
   // stock post effects: glare/bloom chains blur them with taps offset by whole guest texels and then
@@ -172,6 +163,14 @@ void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
       reductionCopy ? aurora::Vec2<uint32_t>{std::max<u32>(g_gxState.texCopyDstWidth, 1),
                                              std::max<u32>(g_gxState.texCopyDstHeight, 1)}
                     : scale_copy_dst(g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight);
+  const float filterRowStride = static_cast<float>(rect.height) / std::max(g_gxState.texCopySrc.height, 1);
+  // An area saved into the corner of a larger texture is drawn back from there with filtering, which also reads the
+  // neighbors of its last pixels. Save them too: at a fractional scale the border would mix in old texture contents.
+  if (!clear && rect.width + 2 < static_cast<s32>(dstWidth) && rect.height + 2 < static_cast<s32>(dstHeight)) {
+    const auto [targetWidth, targetHeight] = gfx::get_render_target_size();
+    rect.width = std::min(rect.width + 2, static_cast<s32>(targetWidth) - rect.x);
+    rect.height = std::min(rect.height + 2, static_cast<s32>(targetHeight) - rect.y);
+  }
   const auto copy = texture::resolve_copy_texture({
       .dest = dest,
       .width = dstWidth,
@@ -186,13 +185,12 @@ void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
   const auto clearColor = clear && g_gxState.colorUpdate;
   const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
   const auto clearDepth = clear && g_gxState.depthUpdate;
-  const auto src = g_gxState.texCopySrc;
   const bool persistent = !is_depth_format(texCopyFmt) && copy.consecutiveFrames < CopyWarmupFrames;
   gfx::resolve_pass_into(copy.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
                          clear_depth_value(), texCopyFmt, g_gxState.pixelFmt,
                          {
                              .copyFilter = copy_filter_taps(),
-                             .copyFilterRowStride = static_cast<float>(rect.height) / std::max(src.height, 1),
+                             .copyFilterRowStride = filterRowStride,
                              .clampTop = (copyControl & GX_CLAMP_TOP) != 0,
                              .clampBottom = (copyControl & GX_CLAMP_BOTTOM) != 0,
                              .persistent = persistent,

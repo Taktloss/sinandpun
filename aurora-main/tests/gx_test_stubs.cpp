@@ -105,6 +105,9 @@ void shutdown() noexcept {}
 Vec2<uint32_t> logical_fb_size() noexcept { return {640, 480}; }
 gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept { return logicalViewport; }
 gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept { return logicalScissor; }
+gfx::ClipRect map_logical_copy(const gfx::ClipRect& logicalSource) noexcept { return logicalSource; }
+Vec2<float> logical_scale() noexcept { return {1.f, 1.f}; }
+uint32_t scaled_copy_extent(uint32_t logicalExtent, float) noexcept { return logicalExtent; }
 void set_logical_viewport(const gfx::Viewport& viewport) noexcept {
   g_gxState.logicalViewport = viewport;
   set_render_viewport(map_logical_viewport(viewport));

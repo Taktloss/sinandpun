@@ -419,6 +419,9 @@ struct GXState {
   // EFB copy state
   gfx::ClipRect texCopySrc;
   GXTexFmt texCopyFmt;
+  // Part of the EFB the last display copy showed.
+  u32 displayCopySrcWidth = 0;
+  u32 displayCopySrcHeight = 0;
   u32 texCopyDstWidth = 0;
   u32 texCopyDstHeight = 0;
   bool texCopyDstWide = false;
@@ -465,6 +468,10 @@ void evict_tlut_object(u32 tlutObjId) noexcept;
 Vec2<uint32_t> logical_fb_size() noexcept;
 gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept;
 gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept;
+gfx::ClipRect map_logical_copy(const gfx::ClipRect& logicalSource) noexcept;
+// Render-target pixels per logical EFB pixel, and the size of a copy at that scale.
+Vec2<float> logical_scale() noexcept;
+uint32_t scaled_copy_extent(uint32_t logicalExtent, float scale) noexcept;
 // Render-target viewport and scissor for the current logical state, including the scissor box offset.
 gfx::Viewport mapped_render_viewport() noexcept;
 gfx::ClipRect mapped_render_scissor() noexcept;

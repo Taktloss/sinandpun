@@ -118,8 +118,8 @@ Fedora-based system (Nobara 44), AMD Radeon RX 9070 XT with RADV, December 2026,
   all eight stages, in both releases
 - the package: complete setup of both releases without network, the US one in a plain Ubuntu 22.04 container; stopping and
   going on; wrong and damaged discs; adding FSR 4 before and after the game; both games start from it and run at 60 fps
-- known: in the small default window (854x480) without FSR the title shows a thin line in the sky and a dark right edge; not
-  in 1080p
+- fixed after 1.0: at window sizes with a fractional scale the picture had a thin line in the sky and a dark or blue edge;
+  title checked at 12 sizes (US) and 5 sizes (EU), each with and without FSR, and stages 3 and 5 (US) in a small window
 - some cutscenes run at exactly 30 fps: the game itself asks for two retraces per frame there. Forcing 60 plays them at
   double speed
 

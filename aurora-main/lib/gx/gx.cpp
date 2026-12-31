@@ -312,19 +312,46 @@ Vec2<uint32_t> logical_fb_size() noexcept {
   return gfx::is_offscreen() ? gfx::get_render_target_size() : vi::configured_fb_size();
 }
 
+namespace {
+// Graphics cards place edges in steps of 1/256 pixel; an edge at 202.5 must not count as 202.50002 here.
+float snap_subpixel(float value) noexcept { return std::round(value * 256.f) / 256.f; }
+
+// The first pixel that drawing fills at or after an edge: the one whose center is not before it.
+float nearest_pixel_edge(float value) noexcept { return std::ceil(snap_subpixel(value) - 0.5f); }
+} // namespace
+
+// Games show only a part of the EFB, and at a fractional scale that part rarely ends on a whole pixel. Then the picture
+// is a little smaller than its copies, and every effect that saves and restores an area is off by a fraction of a pixel:
+// a dark column at the edge, or a line along the border of the area. Bend the scale so that the shown part does end on
+// a whole pixel; everything drawn, clipped or copied uses this one scale.
+Vec2<float> logical_scale() noexcept {
+  const auto [logicalFbWidth, logicalFbHeight] = logical_fb_size();
+  const auto [targetWidth, targetHeight] = gfx::get_render_target_size();
+  if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE || logicalFbWidth == 0 || logicalFbHeight == 0 ||
+      targetWidth == 0 || targetHeight == 0) {
+    return {1.f, 1.f};
+  }
+  const auto fit = [](uint32_t target, uint32_t logical, uint32_t shown) {
+    const float scale = static_cast<float>(target) / static_cast<float>(logical);
+    if (gfx::is_offscreen() || shown == 0 || shown > logical) {
+      return scale;
+    }
+    return std::max(nearest_pixel_edge(static_cast<float>(shown) * scale), 1.f) / static_cast<float>(shown);
+  };
+  return {fit(targetWidth, logicalFbWidth, g_gxState.displayCopySrcWidth),
+          fit(targetHeight, logicalFbHeight, g_gxState.displayCopySrcHeight)};
+}
+
+uint32_t scaled_copy_extent(uint32_t logicalExtent, float scale) noexcept {
+  return static_cast<uint32_t>(std::max(nearest_pixel_edge(static_cast<float>(logicalExtent) * scale), 1.f));
+}
+
 gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept {
   if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE) {
     return logicalViewport;
   }
 
-  const auto [logicalFbWidth, logicalFbHeight] = logical_fb_size();
-  const auto [targetWidth, targetHeight] = gfx::get_render_target_size();
-  if (logicalFbWidth == 0 || logicalFbHeight == 0 || targetWidth == 0 || targetHeight == 0) {
-    return logicalViewport;
-  }
-
-  const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
-  const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
+  const auto [scaleX, scaleY] = logical_scale();
   return {
       .left = logicalViewport.left * scaleX,
       .top = logicalViewport.top * scaleY,
@@ -335,7 +362,9 @@ gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcep
   };
 }
 
-gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept {
+namespace {
+template <typename Near, typename Far>
+gfx::ClipRect map_logical_rect(const gfx::ClipRect& logicalScissor, Near roundNear, Far roundFar) noexcept {
   if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE) {
     return logicalScissor;
   }
@@ -346,20 +375,19 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept 
     return logicalScissor;
   }
 
-  const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
-  const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
+  const auto [scaleX, scaleY] = logical_scale();
 
   const float left = static_cast<float>(logicalScissor.x) * scaleX;
   const float top = static_cast<float>(logicalScissor.y) * scaleY;
   const float right = static_cast<float>(logicalScissor.x + logicalScissor.width) * scaleX;
   const float bottom = static_cast<float>(logicalScissor.y + logicalScissor.height) * scaleY;
 
-  const auto mappedLeft = std::clamp(static_cast<int32_t>(std::floor(left)), 0, static_cast<int32_t>(targetWidth));
-  const auto mappedTop = std::clamp(static_cast<int32_t>(std::floor(top)), 0, static_cast<int32_t>(targetHeight));
+  const auto mappedLeft = std::clamp(static_cast<int32_t>(roundNear(left)), 0, static_cast<int32_t>(targetWidth));
+  const auto mappedTop = std::clamp(static_cast<int32_t>(roundNear(top)), 0, static_cast<int32_t>(targetHeight));
   const auto mappedRight =
-      std::clamp(static_cast<int32_t>(std::ceil(right)), mappedLeft, static_cast<int32_t>(targetWidth));
+      std::clamp(static_cast<int32_t>(roundFar(right)), mappedLeft, static_cast<int32_t>(targetWidth));
   const auto mappedBottom =
-      std::clamp(static_cast<int32_t>(std::ceil(bottom)), mappedTop, static_cast<int32_t>(targetHeight));
+      std::clamp(static_cast<int32_t>(roundFar(bottom)), mappedTop, static_cast<int32_t>(targetHeight));
 
   return {
       .x = mappedLeft,
@@ -367,6 +395,19 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept 
       .width = mappedRight - mappedLeft,
       .height = mappedBottom - mappedTop,
   };
+}
+} // namespace
+
+gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept {
+  return map_logical_rect(logicalScissor, [](float v) { return std::floor(snap_subpixel(v)); },
+                          [](float v) { return std::ceil(snap_subpixel(v)); });
+}
+
+// A copy takes the pixels that drawing the same area fills. Rounding outwards would include a column drawing left empty.
+gfx::ClipRect map_logical_copy(const gfx::ClipRect& logicalSource) noexcept {
+  const auto rect = map_logical_rect(logicalSource, nearest_pixel_edge, nearest_pixel_edge);
+  // Never lose a copy that is smaller than a pixel.
+  return rect.width > 0 && rect.height > 0 ? rect : map_logical_scissor(logicalSource);
 }
 
 namespace {
